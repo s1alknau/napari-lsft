@@ -38,3 +38,6 @@ htmlcov/
 *.zarr/
 *.tif
 *.tiff
+
+# PlatformIO build output
+.pio/

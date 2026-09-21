@@ -35,6 +35,7 @@ def acquire_stack(
     angle_stop: float = 180.0,
     laser_value: int = 128,
     laser_channel: int = 1,
+    laser_lines: Optional[dict] = None,
     auto_galvo: bool = True,
     galvo_freq: float = 10.0,
     galvo_amplitude: float = 1.0,
@@ -62,6 +63,11 @@ def acquire_stack(
         signed-radius reconstruction).
     laser_value : int
         Laser power 0-255 (PWM handled in firmware).
+    laser_lines : dict, optional
+        ``{LASERid: power}`` for every line to run during the scan. The four
+        PWM channels are independent, so any combination can be lit at once --
+        which single ``laser_channel``/``laser_value`` arguments cannot express.
+        Defaults to ``{laser_channel: laser_value}``.
     sheet : object, optional
         Device that forms the light sheet, exposing ``light_sheet_on`` and
         ``light_sheet_off``. Defaults to ``controller``; pass a
@@ -138,7 +144,9 @@ def acquire_stack(
         if settle > 0:
             time.sleep(settle)
 
-    controller.laser_on(value=laser_value, channel=laser_channel)
+    lines = dict(laser_lines) if laser_lines else {laser_channel: laser_value}
+    for channel, value in lines.items():
+        controller.laser_on(value=value, channel=channel)
 
     frames = [] if return_stack else None
     try:
@@ -157,7 +165,8 @@ def acquire_stack(
             if progress_callback:
                 progress_callback(i + 1, n_angles)
     finally:
-        controller.laser_off(channel=laser_channel)
+        for channel in lines:
+            controller.laser_off(channel=channel)
         if auto_galvo:
             sheet.light_sheet_off()
         if writer is not None:

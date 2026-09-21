@@ -27,11 +27,11 @@ Axis roles are inverted from what the names suggest: the firmware's own comment
 reads *"BEWARE: Y is pixelclock"*. **Y is the fast axis** and X indexes lines,
 so the sheet is swept on Y with X parked.
 
-One more mismatch worth knowing: the board's output stage spans +/-10 V, but the
-generic 20 Kpps scanner sets take +/-5 V. Every code this client sends is
-clamped to that (see :data:`SCANNER_INPUT_V`), because the extra range does not
-scan wider -- it asks for deflection the mirror does not have and leaves the
-servo grinding against its end stop.
+The code-to-volts mapping was measured on this board, not assumed, and it is
+not what the obvious reading of the schematic suggests: the output is
+**unipolar**, 0 V sits at code 4068 rather than 2048, and voltage *falls* as
+the code rises. See the constants below. Believing the obvious model parked the
+mirror at 80% deflection and cooked the driver.
 """
 
 from __future__ import annotations
@@ -42,27 +42,81 @@ from typing import Any, Dict, Optional
 
 #: Full scale of the on-board 12-bit DAC.
 DAC_MAX = 4095
-DAC_CENTER = 2048
 
-#: What the UC2 board's output stage spans across the full DAC range.
-BOARD_FULL_SCALE_V = 10.0
+# --------------------------------------------------------------------------
+# Measured transfer function of this board
+# --------------------------------------------------------------------------
+# The obvious model -- code 2048 is mid-scale, the output spans +/-10 V -- is
+# wrong for this board, and believing it cost weeks. Measured at the driver's
+# signal input, five codes across the range:
+#
+#     code 1024 -> 6.11 V      code 2560 -> 3.03 V
+#     code 1536 -> 5.08 V      code 3071 -> 2.01 V
+#     code 2048 -> 4.00 V
+#
+# A straight line through those five points, worst residual 46 mV:
+#
+#     V = 8.147 V - 2.0027 mV * code
+#
+# Two consequences, and both matter:
+#
+# * **The output is unipolar.** It runs from +8.15 V down to zero and never
+#   goes negative. Zero is at code 4068, near the top of the range -- not at
+#   2048, where this board puts 4 V, i.e. 80% of the scanner's full input.
+#   Parking at 2048 held the mirror hard against its stop, which is what made
+#   the coil and the amplifier run hot.
+# * **The mirror only deflects one way** from rest. That is fine for a light
+#   sheet: align the optical axis to the middle of the sweep rather than to the
+#   mirror's mechanical zero.
+#
+# Re-measure with tools/galvo_test.py if the board is ever swapped.
+DAC_V_AT_CODE_0 = 8.147
+DAC_V_PER_CODE = -0.0020027
 
 #: What the scanner will accept. The generic 20 Kpps sets take +/-5 V
-#: differential (200 kOhm in), so the full DAC range asks for twice the
-#: deflection the mirror physically has -- which does not scan wider, it drives
-#: the galvo into its end stop and leaves the servo pushing against it. Keep
-#: commands inside this and the mirror stays within its range.
+#: differential (200 kOhm in). Asking for more does not scan wider -- it
+#: demands deflection the mirror does not have and leaves the servo grinding
+#: against its end stop.
 SCANNER_INPUT_V = 5.0
 
 
 def volts_to_code(volts: float) -> int:
     """DAC code for a differential output voltage."""
-    return int(round((volts / BOARD_FULL_SCALE_V + 1.0) * DAC_MAX / 2.0))
+    return int(round((volts - DAC_V_AT_CODE_0) / DAC_V_PER_CODE))
 
 
 def code_to_volts(code: int) -> float:
     """Differential output voltage for a DAC code."""
-    return (code / DAC_MAX * 2.0 - 1.0) * BOARD_FULL_SCALE_V
+    return DAC_V_AT_CODE_0 + DAC_V_PER_CODE * code
+
+
+#: Code that puts 0 V on the scanner -- the mirror's rest position, and the
+#: only place it draws no holding current. Park here.
+DAC_ZERO_CODE = volts_to_code(0.0)
+
+#: Code at full permitted deflection. Lower than DAC_ZERO_CODE, because
+#: voltage falls as the code rises.
+DAC_FULL_CODE = volts_to_code(SCANNER_INPUT_V)
+
+#: Middle of the usable span, and so the natural centre for a symmetric sweep.
+DAC_CENTER = (DAC_ZERO_CODE + DAC_FULL_CODE) // 2
+
+#: Widest sweep that stays inside 0..SCANNER_INPUT_V. This is a *limit*, not
+#: a default -- see DAC_SAFE_WIDTH.
+DAC_MAX_WIDTH = DAC_ZERO_CODE - DAC_FULL_CODE
+
+#: What the GUI starts with: about 1 V, a fifth of full deflection.
+#:
+#: Full deflection is the worst case the rig can produce -- maximum coil
+#: current, maximum dissipation everywhere in the motor path -- and one
+#: careless click on "Light sheet ON" is enough to reach it. A light sheet
+#: needs a few degrees, not the mirror's whole travel, so there is no reason
+#: for the default to sit anywhere near the limit. Widen it deliberately if a
+#: wider sheet is really wanted, and watch the temperature while doing so.
+DAC_SAFE_WIDTH = DAC_ZERO_CODE - volts_to_code(1.0)
+
+#: Centre that puts DAC_SAFE_WIDTH between 0 V and full deflection.
+DAC_SAFE_CENTER = DAC_ZERO_CODE - DAC_SAFE_WIDTH // 2
 
 
 class GalvoNotAvailable(RuntimeError):
@@ -100,14 +154,17 @@ class GalvoScanner:
         self.timeout = timeout
         self.boot_delay = boot_delay
         # Codes outside this window are never sent, whatever is asked for.
+        # The window runs from full deflection to 0 V; there is no negative
+        # half on this board. Note the codes are inverted -- more volts is a
+        # lower code -- so the bounds have to be sorted, not assumed.
         self.max_volts = max_volts
-        self._code_lo = volts_to_code(-abs(max_volts))
-        self._code_hi = volts_to_code(abs(max_volts))
+        bounds = (volts_to_code(abs(max_volts)), volts_to_code(0.0))
+        self._code_lo, self._code_hi = min(bounds), max(bounds)
         self._serial = None
         self._qid = 0
         self._sheet: Dict[str, Any] = dict(
-            center=DAC_CENTER, width=2048, step=8, dwell_us=10,
-            park_x=DAC_CENTER, snake=True,
+            center=DAC_CENTER, width=DAC_MAX_WIDTH, step=8, dwell_us=10,
+            park=DAC_ZERO_CODE, snake=True, axis="Y",
         )
 
     # ------------------------------------------------------------------ #
@@ -217,31 +274,41 @@ class GalvoScanner:
     def configure_sheet(
         self,
         center: int = DAC_CENTER,
-        width: int = 2048,
+        width: int = DAC_MAX_WIDTH,
         step: int = 8,
         dwell_us: int = 10,
-        park_x: int = DAC_CENTER,
+        park: int = DAC_ZERO_CODE,
         snake: bool = True,
+        axis: str = "Y",
     ) -> bool:
         """Set up the 1D sweep. Returns True if every step was acknowledged.
 
-        ``center`` and ``width`` describe the sweep on the fast (Y) axis in DAC
-        counts; ``park_x`` is where the slow axis is held. Sent as four short
-        commands, the slow axis first: parking it collapses the frame to a
-        single line, which makes every command after it answer quickly.
-        """
-        self._sheet = dict(center=center, width=width, step=step,
-                           dwell_us=dwell_us, park_x=park_x, snake=snake)
+        ``center`` and ``width`` describe the sweep in DAC counts; ``park`` is
+        where the *other* axis is held. Sent as four short commands, the parked
+        axis first: collapsing it makes the frame short, so every command after
+        it is answered quickly.
 
+        ``axis`` selects which DAC output sweeps -- ``"Y"`` (DAC B) or ``"X"``
+        (DAC A). Y is the firmware's fast axis and the natural choice, but a rig
+        with a single scanner has only one output wired, and it may well be the
+        other one. Nothing in the firmware tells you which; sweeping each in
+        turn does.
+        """
+        axis = "X" if str(axis).upper().startswith("X") else "Y"
+        self._sheet = dict(center=center, width=width, step=step,
+                           dwell_us=dwell_us, park=park, snake=snake, axis=axis)
+
+        fast, slow = (axis, "Y" if axis == "X" else "X")
         half = max(1, int(width) // 2)
-        y_min = self._clamp(int(center) - half)
-        y_max = self._clamp(int(center) + half)
-        park_x = self._clamp(park_x)
+        lo = self._clamp(int(center) - half)
+        hi = self._clamp(int(center) + half)
+        park = self._clamp(park)
 
         steps = [
-            {"task": "/galvo_act", "X_MIN": park_x, "X_MAX": park_x},
-            {"task": "/galvo_act", "STEP_X": 1, "STEP_Y": max(1, int(step))},
-            {"task": "/galvo_act", "Y_MIN": y_min, "Y_MAX": y_max},
+            {"task": "/galvo_act", f"{slow}_MIN": park, f"{slow}_MAX": park},
+            {"task": "/galvo_act", f"STEP_{slow}": 1,
+             f"STEP_{fast}": max(1, int(step))},
+            {"task": "/galvo_act", f"{fast}_MIN": lo, f"{fast}_MAX": hi},
             {"task": "/galvo_act", "tPixelDwelltime": max(0, int(dwell_us)),
              "SNAKE": bool(snake)},
         ]
@@ -270,9 +337,14 @@ class GalvoScanner:
         return self.park()
 
     def park(self, x: Optional[int] = None, y: Optional[int] = None) -> bool:
-        """Hold the mirrors at a fixed position (SINGLE mode)."""
-        x = self._sheet["park_x"] if x is None else x
-        y = self._sheet["center"] if y is None else y
+        """Hold the mirrors at a fixed position (SINGLE mode).
+
+        Defaults to :data:`DAC_ZERO_CODE` on both axes -- 0 V, the mirror's
+        rest position and the only place it draws no holding current. This is
+        also :meth:`light_sheet_off`, so an idle rig stays cold.
+        """
+        x = DAC_ZERO_CODE if x is None else x
+        y = DAC_ZERO_CODE if y is None else y
         reply = self.command({
             "task": "/galvo_act", "SINGLE": True,
             "X_POS": self._clamp(x),

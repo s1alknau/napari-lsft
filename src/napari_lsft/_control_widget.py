@@ -38,14 +38,33 @@ from qtpy.QtWidgets import (
 
 from ._acquire import acquire_stack
 from ._camera import make_frame_source
-from ._galvo import GalvoNotAvailable, GalvoScanner
+from ._galvo import (DAC_FULL_CODE, DAC_MAX_WIDTH, DAC_SAFE_CENTER,
+                     DAC_SAFE_WIDTH, DAC_ZERO_CODE, GalvoNotAvailable,
+                     GalvoScanner, code_to_volts)
 from ._hardware import ESP32Controller, ESP32NotAvailable
 from ._reconstruction import reconstruct_volume
 
-# The laser lines as wired on this rig, listed by wavelength: (nm, LASERid).
-# LASERid is the firmware channel (GPIO 16/17/18/19 for 1/2/3/4) -- it is the
-# wiring order, not the spectral order, which is why 405 comes last.
-LASER_LINES = ((405, 4), (488, 1), (532, 2), (632, 3))
+# The laser lines as wired on this rig: (nm, LASERid, colour). LASERid is the
+# firmware channel (GPIO 16/17/18/19 for 1/2/3/4) -- the wiring order, not the
+# spectral one, which is why 405 comes last. The colour is only for the on-air
+# indicator: roughly what each wavelength looks like, not a calibrated value.
+LASER_LINES = (
+    (405, 4, "#8b5cf6"),   # violet
+    (488, 1, "#22d3ee"),   # cyan-blue
+    (532, 2, "#4ade80"),   # green
+    (632, 3, "#f43f5e"),   # red
+)
+
+#: Indicator colour while a line is off.
+_LED_OFF = "#3a3a3a"
+
+
+def _led_style(colour: str, on: bool) -> str:
+    """Stylesheet for the little round on-air lamp next to a laser line."""
+    if on:
+        return (f"background-color: {colour}; border-radius: 8px; "
+                f"border: 1px solid {colour};")
+    return f"background-color: {_LED_OFF}; border-radius: 8px; border: 1px solid #555;"
 
 
 # --------------------------------------------------------------------------- #
@@ -185,27 +204,51 @@ class LSFTControlWidget(QWidget):
 
     # ---- Illumination ----
     def _illumination_group(self):
+        """One row per wavelength: lamp, power, toggle.
+
+        The four PWM channels are independent in firmware, so any combination
+        can be on at once -- which the old single-selection dropdown hid. Each
+        row therefore owns its own state, and the lamp shows it: with several
+        lines lit, a label saying which one is "selected" would be a lie.
+        """
         grp = QGroupBox("Illumination")
-        form = QFormLayout()
-        grp.setLayout(form)
+        outer = QVBoxLayout()
+        grp.setLayout(outer)
 
-        # Named by wavelength; the firmware channel travels in the item data,
-        # so rewiring only means editing LASER_LINES.
-        self.combo_laser = QComboBox()
-        for nm, channel in LASER_LINES:
-            self.combo_laser.addItem(f"{nm} nm  (ch {channel})", channel)
-        self.combo_laser.setCurrentIndex(1)  # 488 nm
-        form.addRow("Laser line:", self.combo_laser)
-        self.spin_laser_val = QSpinBox()
-        self.spin_laser_val.setRange(0, 255)
-        self.spin_laser_val.setValue(128)
-        form.addRow("Laser power (0-255):", self.spin_laser_val)
-        row = QHBoxLayout()
-        b_on = QPushButton("Laser ON"); b_on.clicked.connect(self._laser_on)
-        b_off = QPushButton("Laser OFF"); b_off.clicked.connect(self._laser_off)
-        row.addWidget(b_on); row.addWidget(b_off)
-        form.addRow(row)
+        self._laser_rows = {}  # channel -> (lamp, spinbox, button)
+        for nm, channel, colour in LASER_LINES:
+            row = QHBoxLayout()
 
+            lamp = QLabel()
+            lamp.setFixedSize(16, 16)
+            lamp.setStyleSheet(_led_style(colour, False))
+            row.addWidget(lamp)
+
+            label = QLabel(f"{nm} nm")
+            label.setMinimumWidth(56)
+            row.addWidget(label)
+
+            spin = QSpinBox()
+            spin.setRange(0, 255)
+            spin.setValue(128)
+            spin.setToolTip(f"PWM value 0-255 for LASERid {channel}")
+            # Retune a running line without switching it off first.
+            spin.valueChanged.connect(
+                lambda v, c=channel: self._laser_power_changed(c, v))
+            row.addWidget(spin)
+
+            btn = QPushButton("OFF")
+            btn.setCheckable(True)
+            btn.setFixedWidth(56)
+            btn.toggled.connect(lambda on, c=channel: self._laser_toggled(c, on))
+            row.addWidget(btn)
+
+            outer.addLayout(row)
+            self._laser_rows[channel] = (lamp, spin, btn)
+
+        b_all_off = QPushButton("All lasers OFF")
+        b_all_off.clicked.connect(self._all_lasers_off)
+        outer.addWidget(b_all_off)
         return grp
 
     # ---- Light sheet ----
@@ -217,49 +260,78 @@ class LSFTControlWidget(QWidget):
         form = QFormLayout()
         grp.setLayout(form)
 
-        # Sweep geometry in DAC counts (12 bit, 0-4095). Frequency and
-        # amplitude are gone: they described the ESP32's own DAC waveform, and
-        # the sheet is now formed by the UC2 galvo board instead.
+        # Sweep geometry in DAC counts. Frequency and amplitude are gone:
+        # they described the ESP32's own DAC waveform, and the sheet is now
+        # formed by the UC2 galvo board instead.
+        #
+        # The defaults come from the measured transfer function in _galvo.py,
+        # not from mid-scale: this board's output is unipolar, 0 V sits at code
+        # DAC_ZERO_CODE near the top of the range, and voltage falls as the
+        # code rises. Codes are limited to the half that the scanner can
+        # actually follow.
         self.spin_sheet_center = QSpinBox()
-        self.spin_sheet_center.setRange(0, 4095); self.spin_sheet_center.setValue(2048)
-        form.addRow("Sheet centre (0-4095):", self.spin_sheet_center)
+        self.spin_sheet_center.setRange(DAC_FULL_CODE, DAC_ZERO_CODE)
+        self.spin_sheet_center.setValue(DAC_SAFE_CENTER)
+        self.spin_sheet_center.setToolTip(
+            f"{DAC_FULL_CODE} = {code_to_volts(DAC_FULL_CODE):+.1f} V (full "
+            f"deflection), {DAC_ZERO_CODE} = 0 V (mirror at rest)")
+        form.addRow(
+            f"Sheet centre ({DAC_FULL_CODE}-{DAC_ZERO_CODE}):",
+            self.spin_sheet_center)
         self.spin_sheet_width = QSpinBox()
-        self.spin_sheet_width.setRange(0, 4095); self.spin_sheet_width.setValue(2048)
+        self.spin_sheet_width.setRange(0, DAC_MAX_WIDTH)
+        self.spin_sheet_width.setValue(DAC_SAFE_WIDTH)
+        self.spin_sheet_width.setToolTip(
+            "Starts at about 1 V, a fifth of full deflection. Widen it "
+            "deliberately and watch the temperature -- full deflection "
+            "is maximum coil current, held continuously.")
         form.addRow("Sheet width:", self.spin_sheet_width)
         self.spin_sheet_step = QSpinBox()
         self.spin_sheet_step.setRange(1, 512); self.spin_sheet_step.setValue(8)
         form.addRow("Sweep step:", self.spin_sheet_step)
         self.spin_sheet_dwell = QSpinBox()
-        self.spin_sheet_dwell.setRange(0, 10000); self.spin_sheet_dwell.setValue(10)
+        # 10 us runs the sweep near 900 Hz, the hardest the rig can be
+        # driven. 200 us is a few hundred Hz -- plenty for a sheet, and
+        # far gentler on the galvo.
+        self.spin_sheet_dwell.setRange(0, 10000)
+        self.spin_sheet_dwell.setValue(200)
         form.addRow("Dwell (us):", self.spin_sheet_dwell)
-        self.spin_sheet_parkx = QSpinBox()
-        self.spin_sheet_parkx.setRange(0, 4095); self.spin_sheet_parkx.setValue(2048)
-        form.addRow("Slow axis park X:", self.spin_sheet_parkx)
+        # This rig has one scanner. The board has two DAC outputs, but only
+        # one of them is wired, so there is no second axis to park and no
+        # second position to choose -- the unused output is held at 0 V and
+        # never appears in the GUI.
+        #
+        # Which output is wired is not discoverable from the firmware, so it
+        # stays selectable. Set it once: on this rig it is Y.
+        self.combo_sheet_axis = QComboBox()
+        self.combo_sheet_axis.addItem("Y  (DAC B)", "Y")
+        self.combo_sheet_axis.addItem("X  (DAC A)", "X")
+        self.combo_sheet_axis.setToolTip(
+            "Which of the board's two outputs the scanner hangs on. A "
+            "one-time setting; if the mirror does not move, try the other.")
+        form.addRow("Scanner output:", self.combo_sheet_axis)
         row_g = QHBoxLayout()
         b_g_on = QPushButton("Light sheet ON"); b_g_on.clicked.connect(self._galvo_on)
         b_g_off = QPushButton("Light sheet OFF"); b_g_off.clicked.connect(self._galvo_off)
         row_g.addWidget(b_g_on); row_g.addWidget(b_g_off)
         form.addRow(row_g)
 
-        # Hold the mirrors at fixed DAC codes. This is how you find out whether
-        # the galvo really moves: step a value through 0 / 1024 / 2048 / 3072 /
-        # 4095 with a meter across a differential output and watch it walk over
-        # roughly +/-10 V. No scan engine, no optics involved.
-        #
-        # X and Y are separate on purpose: setting them to *different* codes is
-        # what tells you which physical output is which, since the silkscreen
-        # names them L and R (the board descends from a laser-show design).
-        self.spin_park_x = QSpinBox()
-        self.spin_park_x.setRange(0, 4095)
-        self.spin_park_x.setValue(2048)
-        self.spin_park_x.setSingleStep(1024)
-        form.addRow("Park X (DAC A):", self.spin_park_x)
-        self.spin_park_y = QSpinBox()
-        self.spin_park_y.setRange(0, 4095)
-        self.spin_park_y.setValue(2048)
-        self.spin_park_y.setSingleStep(1024)
-        form.addRow("Park Y (DAC B):", self.spin_park_y)
-        b_park = QPushButton("Hold mirrors at these positions")
+        # Hold the mirror at one fixed code, no scan engine involved. This is
+        # the measurement that produced the transfer function in _galvo.py:
+        # step the code with a meter across the driver's signal input and
+        # watch it walk from 0 V at DAC_ZERO_CODE to +5 V at DAC_FULL_CODE.
+        # It is also the safe resting state -- 0 V is the only position that
+        # costs no holding current.
+        self.spin_hold = QSpinBox()
+        self.spin_hold.setRange(DAC_FULL_CODE, DAC_ZERO_CODE)
+        self.spin_hold.setValue(DAC_ZERO_CODE)
+        self.spin_hold.setSingleStep(100)
+        self.spin_hold.setToolTip(
+            f"{DAC_ZERO_CODE} = 0 V, mirror at rest. "
+            f"{DAC_FULL_CODE} = {code_to_volts(DAC_FULL_CODE):+.0f} V, full "
+            f"deflection -- maximum coil current, do not leave it there.")
+        form.addRow("Hold mirror at:", self.spin_hold)
+        b_park = QPushButton("Hold mirror at this position")
         b_park.clicked.connect(self._galvo_park)
         form.addRow(b_park)
         self.lbl_park = QLabel("")
@@ -358,7 +430,8 @@ class LSFTControlWidget(QWidget):
             width=self.spin_sheet_width.value(),
             step=self.spin_sheet_step.value(),
             dwell_us=self.spin_sheet_dwell.value(),
-            park_x=self.spin_sheet_parkx.value(),
+            park=DAC_ZERO_CODE,  # the output nothing is wired to
+            axis=self.combo_sheet_axis.currentData(),
         )
 
     def _apply_sheet(self) -> bool:
@@ -424,18 +497,51 @@ class LSFTControlWidget(QWidget):
             return False
         return True
 
-    def _laser_channel(self) -> int:
-        """Firmware LASERid of the selected line."""
-        return int(self.combo_laser.currentData())
+    def _laser_lines_on(self) -> dict:
+        """{LASERid: power} for every line currently switched on."""
+        return {ch: spin.value()
+                for ch, (_lamp, spin, btn) in self._laser_rows.items()
+                if btn.isChecked()}
 
-    def _laser_on(self):
-        if self._guard():
-            self.controller.laser_on(self.spin_laser_val.value(),
-                                     self._laser_channel())
+    def _set_lamp(self, channel: int, on: bool):
+        lamp, _spin, btn = self._laser_rows[channel]
+        colour = next(c for _nm, ch, c in LASER_LINES if ch == channel)
+        lamp.setStyleSheet(_led_style(colour, on))
+        btn.setText("ON" if on else "OFF")
 
-    def _laser_off(self):
-        if self._guard():
-            self.controller.laser_off(self._laser_channel())
+    def _laser_toggled(self, channel: int, on: bool):
+        if not self._guard():
+            # Roll the button back rather than lighting a lamp for a laser
+            # that was never commanded.
+            _lamp, _spin, btn = self._laser_rows[channel]
+            btn.blockSignals(True)
+            btn.setChecked(False)
+            btn.blockSignals(False)
+            return
+        _lamp, spin, _btn = self._laser_rows[channel]
+        if on:
+            self.controller.laser_on(spin.value(), channel)
+        else:
+            self.controller.laser_off(channel)
+        self._set_lamp(channel, on)
+
+    def _laser_power_changed(self, channel: int, value: int):
+        """Follow the slider live, but only for a line that is already on."""
+        _lamp, _spin, btn = self._laser_rows[channel]
+        if btn.isChecked() and self.controller is not None:
+            self.controller.laser_on(value, channel)
+
+    def _all_lasers_off(self):
+        for channel, (_lamp, _spin, btn) in self._laser_rows.items():
+            btn.blockSignals(True)
+            btn.setChecked(False)
+            btn.blockSignals(False)
+            self._set_lamp(channel, False)
+            if self.controller is not None:
+                try:
+                    self.controller.laser_off(channel)
+                except Exception:  # noqa: BLE001
+                    pass
 
     def _galvo_guard(self) -> bool:
         # The sheet is no longer on the ESP32: GALVO_ENABLED is off in the LSFT
@@ -457,20 +563,19 @@ class LSFTControlWidget(QWidget):
         if self._galvo_guard():
             self.galvo.light_sheet_off()
 
-    @staticmethod
-    def _dac_volts(code: int) -> float:
-        """Roughly what a differential output should read at this DAC code."""
-        return (code / 4095.0 * 20.0) - 10.0
-
     def _galvo_park(self):
+        """Hold the wired output at one code; the other one goes to 0 V."""
         if not self._galvo_guard():
             return
-        x, y = self.spin_park_x.value(), self.spin_park_y.value()
-        if self.galvo.park(x=x, y=y):
+        code = self.spin_hold.value()
+        axis = self.combo_sheet_axis.currentData()
+        kw = {"y": code, "x": DAC_ZERO_CODE} if axis == "Y" else              {"x": code, "y": DAC_ZERO_CODE}
+        if self.galvo.park(**kw):
             self.lbl_park.setText(
-                f"<i>holding X={x} (~{self._dac_volts(x):+.1f} V) and "
-                f"Y={y} (~{self._dac_volts(y):+.1f} V). Measure across + and "
-                f"&minus; of one output header, not against ground.</i>")
+                f"<i>holding {axis}={code} "
+                f"({code_to_volts(code):+.2f} V). Measure across + and "
+                f"&minus; at the driver's signal input, not against "
+                f"ground.</i>")
         else:
             self.lbl_park.setText("<i>no acknowledgement &mdash; try again</i>")
 
@@ -510,6 +615,10 @@ class LSFTControlWidget(QWidget):
         if self._worker is not None and self._worker.isRunning():
             show_info("Acquisition already running.")
             return
+        if not self._laser_lines_on():
+            show_info("No laser line is on - the stack would be dark. "
+                      "Switch at least one on in Illumination.")
+            return
         if self.chk_auto_galvo.isChecked() and self.galvo is None:
             # Without a galvo board there is nothing to switch: falling back to
             # the ESP32 would call /dac_act, which its firmware only
@@ -522,8 +631,7 @@ class LSFTControlWidget(QWidget):
             n_angles=self.spin_nangles.value(),
             angle_start=self.spin_astart.value(),
             angle_stop=self.spin_astop.value(),
-            laser_value=self.spin_laser_val.value(),
-            laser_channel=self._laser_channel(),
+            laser_lines=self._laser_lines_on(),
             auto_galvo=self.chk_auto_galvo.isChecked(),
             sheet=self.galvo,
             settle=self.spin_settle.value(),
