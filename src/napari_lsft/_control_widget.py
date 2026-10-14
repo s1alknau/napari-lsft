@@ -162,9 +162,18 @@ class LSFTControlWidget(QWidget):
         # LSFT board: lasers + capillary rotation.
         self.edit_port = QLineEdit("auto")
         form.addRow("ESP32 port:", self.edit_port)
+        row_esp = QHBoxLayout()
         self.btn_connect_esp = QPushButton("Connect ESP32")
         self.btn_connect_esp.clicked.connect(self._connect_esp32)
-        form.addRow(self.btn_connect_esp)
+        row_esp.addWidget(self.btn_connect_esp)
+        # Disconnecting is not just tidiness: the port stays locked while the
+        # widget holds it, so nothing else -- a bench script, a second napari
+        # -- can reach the board until it is released.
+        self.btn_disconnect_esp = QPushButton("Disconnect")
+        self.btn_disconnect_esp.setEnabled(False)
+        self.btn_disconnect_esp.clicked.connect(self._disconnect_esp32)
+        row_esp.addWidget(self.btn_disconnect_esp)
+        form.addRow(row_esp)
         self.lbl_esp = QLabel("<i>ESP32: not connected</i>")
         form.addRow(self.lbl_esp)
 
@@ -237,7 +246,10 @@ class LSFTControlWidget(QWidget):
                 lambda v, c=channel: self._laser_power_changed(c, v))
             row.addWidget(spin)
 
-            btn = QPushButton("OFF")
+            # The button says what a click will *do*; the lamp says what the
+            # line is doing. A button reading "ON" next to a dark lamp is
+            # unambiguous -- one reading "OFF" next to a dark lamp is not.
+            btn = QPushButton("ON")
             btn.setCheckable(True)
             btn.setFixedWidth(56)
             btn.toggled.connect(lambda on, c=channel: self._laser_toggled(c, on))
@@ -459,6 +471,28 @@ class LSFTControlWidget(QWidget):
             f"<b>ESP32: {state}</b><br><small>{self.controller.identify()}</small>"
         )
         self._set_hw_enabled(True)
+        self.btn_connect_esp.setEnabled(False)
+        self.btn_disconnect_esp.setEnabled(True)
+
+    def _disconnect_esp32(self):
+        """Release the port -- every laser off first.
+
+        Closing the port does not switch anything off: the firmware keeps its
+        PWM channels exactly as they were, so a line left lit would stay lit
+        with nothing able to command it. So the lasers go out first, and only
+        then the port closes.
+        """
+        self._all_lasers_off()
+        if self.controller is not None:
+            try:
+                self.controller.close()
+            except Exception:  # noqa: BLE001 - releasing the port must not raise
+                pass
+        self.controller = None
+        self.lbl_esp.setText("<i>ESP32: not connected</i>")
+        self._set_hw_enabled(False)
+        self.btn_connect_esp.setEnabled(True)
+        self.btn_disconnect_esp.setEnabled(False)
 
     def _connect_camera(self):
         kind = self.combo_source.currentText()
@@ -507,7 +541,7 @@ class LSFTControlWidget(QWidget):
         lamp, _spin, btn = self._laser_rows[channel]
         colour = next(c for _nm, ch, c in LASER_LINES if ch == channel)
         lamp.setStyleSheet(_led_style(colour, on))
-        btn.setText("ON" if on else "OFF")
+        btn.setText("OFF" if on else "ON")
 
     def _laser_toggled(self, channel: int, on: bool):
         if not self._guard():
@@ -517,6 +551,7 @@ class LSFTControlWidget(QWidget):
             btn.blockSignals(True)
             btn.setChecked(False)
             btn.blockSignals(False)
+            self._set_lamp(channel, False)
             return
         _lamp, spin, _btn = self._laser_rows[channel]
         if on:

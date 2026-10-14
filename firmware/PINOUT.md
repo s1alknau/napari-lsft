@@ -157,51 +157,48 @@ The board carries no function labels; this is all measured.
 
 ---
 
-## 5. Galvo ↔ driver wiring — straight 1:1
+## 5. Galvo ↔ driver wiring — 4 and 5 cross
 
-| Galvo | → | Driver |
-|---|---|---|
-| 1 | → | 1 |
-| 2 | → | 2 |
-| 3 | → | 3 |
-| 4 | → | 4 |
-| 5 | → | 5 |
-| 6 | → | 6 (MOT+) |
-| 7 | → | 7 (MOT−) |
+| Galvo | → | Driver | |
+|---|---|---|---|
+| 1 | → | 1 | photodiode |
+| 2 | → | 2 | photodiode |
+| 3 | → | 3 | detector reference |
+| **5** | → | **4** | ground |
+| **4** | → | **5** | AGC, the detector LED |
+| 6 | → | 6 | MOT+ |
+| 7 | → | 7 | MOT− |
 
-Confirmed on the bench: wired this way the servo closes its loop and both the
-galvo and the driver stay cold. A wrong wiring is unmistakable — the mirror
-runs to an end stop and the coil heats within seconds.
+Settled by ringing out the set's own factory cable, which crosses exactly
+these two: driver pin 4 lands on galvo pin 5, and driver 3↔4 reads 0.2 Ω --
+the galvo's own 3↔5 ground bridge seen through the cable.
 
-A crossing of pins 4 and 5 was tried on the strength of Ω-mode readings that
-put driver pins 3 and 4 on ground. Those readings were one-polarity diode
-paths, not grounds — the same artefact that made MOT+ against MOT− look like a
-short. **Ω-mode readings against ground on this board mean nothing unless
-taken in both polarities.**
+Ground and the detector reference sit on different positions at the two ends,
+which is the whole reason for the crossing. Wired straight through, one
+photodiode is grounded and one detector line is shorted, and the servo then
+has no position feedback at all: it runs to an end stop and heats, whatever
+the polarity.
 
-### If it ever has to be rewired
+### Identifying the detector
 
-Coil polarity cannot be measured: the winding is symmetric and the `REV-A3.`
-board carries no labels. It is found by trying, and the test takes two seconds:
+`AGC` carries the detector's infrared LED, and that is how to find it: under
+power, it stands about **1.1 V** above the detector reference, where a silicon
+photodiode reaches at most 0.7 V. In resistance mode it is invisible -- a
+meter's Ω range cannot forward-bias an LED -- which is why it was mistaken for
+a dead line for weeks.
+
+### Coil polarity
+
+Not measurable: the winding is symmetric and the `REV-A3.` board carries no
+labels. Found by trying, two seconds per attempt:
 
 | | |
 |---|---|
 | mirror centres and stays cold | correct |
-| mirror at an end stop, coil heats | swap **one** pair, 6/7 or 2/4 — never both |
+| mirror at an end stop, coil heats | swap **one** pair, 6/7 or 1/2 -- never both |
 
-Two possible signs, one attempt. A sweep running in the wrong direction is a
-separate matter and is fixed at the signal input (`+` against `−`), not at the
-coil.
-
-### Cabling
-
-The original shielded cable was replaced with individual jumper wires. The
-manual is explicit that this is not good enough long term:
-
-> *"High speed galvanometers demand for special cables, which are shielded and
-> separated between motor and position detector."* — 50 cm recommended,
-> 100 cm maximum. The jumpers here are 20 cm, so length is fine; twist the two
-> motor wires together and keep them away from the five detector wires.
+A sweep running in the wrong direction is a separate matter, fixed at the
+signal input (`+` against `−`), not at the coil.
 
 ## 6. Limits
 
