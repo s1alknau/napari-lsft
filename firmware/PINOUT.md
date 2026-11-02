@@ -65,10 +65,37 @@ pixelclock"*. X indexes lines.
 |---|---|
 | `12V+CAN` | 12 V in, ±5 %. **Direct from the PSU — no buck converter.** |
 | `GALVO PWR` | ±12 V + GND out to the driver, 2 A max |
-| `GALVO SIG` | 3-pin: two outer = differential pair, middle = GND |
+| `GALVO SIG` | 3-pin, two of them — see below. One per DAC. |
 
 The −12 V rail is made on-board by a TPS5430 inverter, measured present and
 correct.
+
+### The two `GALVO SIG` headers
+
+Both carry the same arrangement. Measured with one DAC held at +2 V and the
+other at 0 V, driver disconnected. **Pin 1 is the outer pin nearest the board
+edge**, then 2 and 3 inwards.
+
+| Pin | Function | Reads, at a commanded +2 V |
+|---|---|---|
+| **1** | **GND** | 0 V |
+| **2** | **`+`** | +1 V |
+| **3** | **`−`** | −1 V |
+
+All three pairs were read on both headers and agree on one solution; there is
+no second reading of the numbers.
+
+**GND is an outer pin, not the middle one.** An earlier version of this file
+claimed the opposite. Wired that way, an op-amp output lands on the driver's
+reference.
+
+The legs sit symmetrically about ground, so each one against GND shows half
+the commanded swing. Only 2 against 3 gives the full 2 V — which is why a
+single-ended reading looks like lost gain.
+
+Getting `+` and `−` the wrong way round is **harmless**: the mirror deflects
+to the other side of centre, same current, same limits. Confusing either leg
+with GND is not.
 
 **The signal output is unipolar, not ±10 V.** Measured at the driver's input,
 five codes across the range fit a straight line to within 46 mV:
@@ -82,9 +109,16 @@ against its stop and cooked the driver for weeks. The constants live in
 `napari_lsft/_galvo.py`; re-measure with `tools/galvo_test.py` if the board is
 ever swapped.
 
-**Open question:** with only one scanner, only one of DAC A / DAC B is wired.
-Which one has never been established. `firmware/galvo_test/` settles it — hold
-`v x 3`, then `v y 3`, and see which one reaches the driver's signal input.
+**Open question:** which header belongs to DAC A and which to DAC B. Both are
+alive — each answered with the full 2 V while its DAC was driven — but they
+were read one after the other, so that alone does not pair them up. Settle it
+by holding one axis at 2 V and the other at 0, then reading pin 2 against
+pin 3 on *both* headers in that one state: only one may answer.
+
+    galvoctl.py --axis X hold 2v     # then --axis Y, and compare
+
+This matters with two scanners fitted: swapped, the slow axis runs at sheet
+frequency.
 
 ---
 
