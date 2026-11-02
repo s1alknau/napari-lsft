@@ -177,11 +177,25 @@ coil. Movement was never the test; staying cold is.
    the servo oscillating — switch off.
 5. Touch both galvos and both drivers before commanding anything.
 
-### Still open
+### Which mirror is which
 
-Which scanner sweeps the beam horizontally and which vertically. The firmware
-treats **Y as the fast axis**, so the sheet-forming mirror belongs on DAC B;
-if it turns out to be on DAC A, swap the two signal plugs.
+The two scanners sit on one L-bracket, turned 90° against each other and
+offset in height — the usual X-Y pair, the beam going from the first mirror
+to the second.
+
+| | Mirror | Shaft | Beam sweeps |
+|---|---|---|---|
+| **DAC A** (X) | **upper** | vertical | horizontally |
+| **DAC B** (Y) | **lower** | horizontal | vertically |
+
+Upper and lower was read off the rig; the sweep directions follow from the
+shafts, since a mirror on a horizontal shaft tilts the beam up and down.
+**Both hold only for the bracket as mounted** — turn it in the beam path and
+they turn with it.
+
+The firmware treats **Y as the fast axis**, so as wired the sheet stands
+vertical and DAC A pushes it sideways through the sample. For a horizontal
+sheet, swap the two signal plugs or rotate the bracket.
 
 Worth labelling the two drivers `A` and `B` physically — the scanners are
 identical and nothing on them records which is which.
