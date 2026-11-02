@@ -308,42 +308,59 @@ class LSFTControlWidget(QWidget):
         self.spin_sheet_dwell.setRange(0, 10000)
         self.spin_sheet_dwell.setValue(200)
         form.addRow("Dwell (us):", self.spin_sheet_dwell)
-        # This rig has one scanner. The board has two DAC outputs, but only
-        # one of them is wired, so there is no second axis to park and no
-        # second position to choose -- the unused output is held at 0 V and
-        # never appears in the GUI.
-        #
-        # Which output is wired is not discoverable from the firmware, so it
-        # stays selectable. Set it once: on this rig it is Y.
+        # Two scanners, one per axis, each on its own DAC output. One sweeps
+        # to form the sheet; the other holds a position, which is what aims
+        # the sheet. So the parked position is a real control now, not a
+        # placeholder for an output nothing is wired to.
+        self.spin_sheet_park = QSpinBox()
+        self.spin_sheet_park.setRange(DAC_FULL_CODE, DAC_ZERO_CODE)
+        self.spin_sheet_park.setValue(DAC_ZERO_CODE)
+        self.spin_sheet_park.setToolTip(
+            "Where the axis that is not sweeping is held -- this is what "
+            "aims the sheet. 0 V is the mirror's rest position and the only "
+            "one that costs no holding current.")
+        form.addRow("Parked axis position:", self.spin_sheet_park)
+        # Y is the firmware's fast axis ("BEWARE: Y is pixelclock"), so it is
+        # the natural one to sweep. Which physical scanner hangs on which
+        # output is not discoverable from the firmware -- swap the cables or
+        # this setting, whichever is easier.
         self.combo_sheet_axis = QComboBox()
         self.combo_sheet_axis.addItem("Y  (DAC B)", "Y")
         self.combo_sheet_axis.addItem("X  (DAC A)", "X")
         self.combo_sheet_axis.setToolTip(
-            "Which of the board's two outputs the scanner hangs on. A "
-            "one-time setting; if the mirror does not move, try the other.")
-        form.addRow("Scanner output:", self.combo_sheet_axis)
+            "Which output sweeps to form the sheet. The other is held at "
+            "the parked position above.")
+        form.addRow("Sweep axis:", self.combo_sheet_axis)
         row_g = QHBoxLayout()
         b_g_on = QPushButton("Light sheet ON"); b_g_on.clicked.connect(self._galvo_on)
         b_g_off = QPushButton("Light sheet OFF"); b_g_off.clicked.connect(self._galvo_off)
         row_g.addWidget(b_g_on); row_g.addWidget(b_g_off)
         form.addRow(row_g)
 
-        # Hold the mirror at one fixed code, no scan engine involved. This is
-        # the measurement that produced the transfer function in _galvo.py:
-        # step the code with a meter across the driver's signal input and
-        # watch it walk from 0 V at DAC_ZERO_CODE to +5 V at DAC_FULL_CODE.
-        # It is also the safe resting state -- 0 V is the only position that
-        # costs no holding current.
-        self.spin_hold = QSpinBox()
-        self.spin_hold.setRange(DAC_FULL_CODE, DAC_ZERO_CODE)
-        self.spin_hold.setValue(DAC_ZERO_CODE)
-        self.spin_hold.setSingleStep(100)
-        self.spin_hold.setToolTip(
-            f"{DAC_ZERO_CODE} = 0 V, mirror at rest. "
-            f"{DAC_FULL_CODE} = {code_to_volts(DAC_FULL_CODE):+.0f} V, full "
-            f"deflection -- maximum coil current, do not leave it there.")
-        form.addRow("Hold mirror at:", self.spin_hold)
-        b_park = QPushButton("Hold mirror at this position")
+        # Hold both mirrors at fixed codes, no scan engine involved. Two
+        # jobs: aligning the beam by hand, and the measurement that produced
+        # the transfer function in _galvo.py -- step a code with a meter
+        # across one driver's signal input and watch it walk from 0 V at
+        # DAC_ZERO_CODE to +5 V at DAC_FULL_CODE.
+        #
+        # Setting the two axes to *different* codes is also how you find out
+        # which physical scanner hangs on which output.
+        tip = (f"{DAC_ZERO_CODE} = 0 V, mirror at rest. {DAC_FULL_CODE} = "
+               f"{code_to_volts(DAC_FULL_CODE):+.0f} V, full deflection -- "
+               f"maximum coil current, do not leave it there.")
+        self.spin_hold_x = QSpinBox()
+        self.spin_hold_x.setRange(DAC_FULL_CODE, DAC_ZERO_CODE)
+        self.spin_hold_x.setValue(DAC_ZERO_CODE)
+        self.spin_hold_x.setSingleStep(100)
+        self.spin_hold_x.setToolTip(tip)
+        form.addRow("Hold X (DAC A):", self.spin_hold_x)
+        self.spin_hold_y = QSpinBox()
+        self.spin_hold_y.setRange(DAC_FULL_CODE, DAC_ZERO_CODE)
+        self.spin_hold_y.setValue(DAC_ZERO_CODE)
+        self.spin_hold_y.setSingleStep(100)
+        self.spin_hold_y.setToolTip(tip)
+        form.addRow("Hold Y (DAC B):", self.spin_hold_y)
+        b_park = QPushButton("Hold mirrors at these positions")
         b_park.clicked.connect(self._galvo_park)
         form.addRow(b_park)
         self.lbl_park = QLabel("")
@@ -442,7 +459,7 @@ class LSFTControlWidget(QWidget):
             width=self.spin_sheet_width.value(),
             step=self.spin_sheet_step.value(),
             dwell_us=self.spin_sheet_dwell.value(),
-            park=DAC_ZERO_CODE,  # the output nothing is wired to
+            park=self.spin_sheet_park.value(),
             axis=self.combo_sheet_axis.currentData(),
         )
 
@@ -599,17 +616,15 @@ class LSFTControlWidget(QWidget):
             self.galvo.light_sheet_off()
 
     def _galvo_park(self):
-        """Hold the wired output at one code; the other one goes to 0 V."""
+        """Hold both mirrors at the codes in the two spin boxes."""
         if not self._galvo_guard():
             return
-        code = self.spin_hold.value()
-        axis = self.combo_sheet_axis.currentData()
-        kw = {"y": code, "x": DAC_ZERO_CODE} if axis == "Y" else              {"x": code, "y": DAC_ZERO_CODE}
-        if self.galvo.park(**kw):
+        x, y = self.spin_hold_x.value(), self.spin_hold_y.value()
+        if self.galvo.park(x=x, y=y):
             self.lbl_park.setText(
-                f"<i>holding {axis}={code} "
-                f"({code_to_volts(code):+.2f} V). Measure across + and "
-                f"&minus; at the driver's signal input, not against "
+                f"<i>holding X={x} ({code_to_volts(x):+.2f} V) and "
+                f"Y={y} ({code_to_volts(y):+.2f} V). Measure across + and "
+                f"&minus; at a driver's signal input, not against "
                 f"ground.</i>")
         else:
             self.lbl_park.setText("<i>no acknowledgement &mdash; try again</i>")
