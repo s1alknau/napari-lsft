@@ -122,7 +122,73 @@ frequency.
 
 ---
 
-## 3. Galvo driver board (red, TDA2030AL, ±15 V nominal)
+## 3. HT-40K two-axis set — the current drivers
+
+Two drivers, two scanners, one dual-rail supply. Replaces the red TDA2030AL
+board in section 4, which is kept only as a record of the old rig.
+
+### Supply
+
+A dual-output switcher. Its terminal strip reads, left to right:
+
+    L  N  ⏚ │ V2   G  G  G   V1
+
+Each driver takes **three wires** from it — red to `V1`, black to `G`, yellow
+to `V2` — and both drivers hang directly on the supply. Nothing is
+daisy-chained. Measured at a driver's own power input: **GND in the middle,
+−24 V on one side, +24 V on the side marked `+`.**
+
+A true dual rail is not optional. Without the negative one the servo cannot
+hold centre, runs to an end stop and draws current — the failure that cost
+the first red driver.
+
+**`GALVO PWR` on the UC2 board is out of the picture.** It supplies ±12 V at
+2 A and must never feed these.
+
+### Signal
+
+Straight from the UC2 board's `GALVO SIG` headers, `+` to `+`, `−` to `−`,
+GND to `G`. The pin *order* differs between the two boards, so the cable is
+not a straight-through: GND is an outer pin on the UC2 side.
+
+### Verified, 2026-11-02
+
+Both chains were run at 0.5 V — about 10 % deflection — toggling against 0 V
+for a minute each, then both together in opposite phase.
+
+| | |
+|---|---|
+| Each axis moves **one** mirror, the other stays still | channels are independent |
+| DAC A and DAC B each drive their own scanner | established optically, not by meter |
+| Galvos **cold** after a minute | the acceptance criterion |
+| Drivers lukewarm | normal quiescent dissipation at ±24 V |
+
+The old rig also produced movement. It did so with a hot amplifier and a hot
+coil. Movement was never the test; staying cold is.
+
+### Power-up sequence that worked
+
+1. 12 V on the UC2 board — **check this first, every time.** A missing 12 V
+   leaves ~150 mV on the signal headers and imitates a dead output stage
+   perfectly. It cost an afternoon.
+2. Command both axes to 0 V and keep the port open to hold them there.
+3. Signal plugs on, then 24 V, hand on the switch, 15 s.
+4. Mirror settles to centre, one click, then silence. Anything continuous is
+   the servo oscillating — switch off.
+5. Touch both galvos and both drivers before commanding anything.
+
+### Still open
+
+Which scanner sweeps the beam horizontally and which vertically. The firmware
+treats **Y as the fast axis**, so the sheet-forming mirror belongs on DAC B;
+if it turns out to be on DAC A, swap the two signal plugs.
+
+Worth labelling the two drivers `A` and `B` physically — the scanners are
+identical and nothing on them records which is which.
+
+---
+
+## 4. Galvo driver board (red, TDA2030AL, ±15 V nominal) — replaced
 
 Runs on the ±12 V from `GALVO PWR`: under-excited but functional.
 
@@ -174,7 +240,7 @@ Measured healthy: 4↔3 and 4↔5 each conduct one way and block the other.
 
 ---
 
-## 4. Galvo — HT-X24439 on a `REV-A3.` adapter board
+## 5. Galvo — HT-X24439 on a `REV-A3.` adapter board
 
 Numbered the same way: **pin 1 at the bottom**, at the `REV-A3.` silkscreen.
 The board carries no function labels; this is all measured.
@@ -191,7 +257,7 @@ The board carries no function labels; this is all measured.
 
 ---
 
-## 5. Galvo ↔ driver wiring — 4 and 5 cross
+## 6. Galvo ↔ driver wiring (old red board) — 4 and 5 cross
 
 | Galvo | → | Driver | |
 |---|---|---|---|
@@ -234,7 +300,7 @@ labels. Found by trying, two seconds per attempt:
 A sweep running in the wrong direction is a separate matter, fixed at the
 signal input (`+` against `−`), not at the coil.
 
-## 6. Limits
+## 7. Limits
 
 | | |
 |---|---|
