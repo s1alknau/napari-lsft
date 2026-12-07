@@ -55,8 +55,14 @@ bool ENABLE_TRIG_PIXEL = true;  // Enable pixel trigger
 
 // Single point positioning mode
 bool SINGLE = false;  // Single point mode (stationary position)
-int X_POS = 2048;     // X position for single point mode (0-4095)
-int Y_POS = 2048;     // Y position for single point mode (0-4095)
+// 4068, not 2048. This board's signal output is unipolar: 0 V sits at code
+// 4068 and the voltage falls as the code rises, so 2048 is +4 V -- 80 % of
+// full deflection, held continuously from the moment the board boots. The
+// mirror then stands against its stop with no host connected, which is how
+// the first driver was destroyed. Closing the serial port resets the S3, so
+// this default is reached after every disconnect, not just at power-on.
+int X_POS = 4068;     // X position for single point mode (0 V)
+int Y_POS = 4068;     // Y position for single point mode (0 V)
 
 extern "C"
 {
@@ -111,8 +117,8 @@ void loadParameters() {
   ENABLE_TRIG_LINE = preferences.getBool("TRIG_LINE", true);
   ENABLE_TRIG_PIXEL = preferences.getBool("TRIG_PIXEL", true);
   SINGLE = preferences.getBool("SINGLE", false);
-  X_POS = preferences.getInt("X_POS", 2048);
-  Y_POS = preferences.getInt("Y_POS", 2048);
+  X_POS = preferences.getInt("X_POS", 4068);  // 0 V -- see the note above
+  Y_POS = preferences.getInt("Y_POS", 4068);
   preferences.end();
   ESP_LOGI(TAG, "Parameters loaded from preferences: X_MIN=%d X_MAX=%d Y_MIN=%d Y_MAX=%d X_OFF=%d Y_OFF=%d STEP_X=%d STEP_Y=%d tPixelDwell=%d nFrames=%d SNAKE=%d SIM=%d TRIG_F=%d TRIG_L=%d TRIG_P=%d SINGLE=%d X_POS=%d Y_POS=%d",
            X_MIN, X_MAX, Y_MIN, Y_MAX, X_OFFSET, Y_OFFSET, STEP_X, STEP_Y, tPixelDwelltime, nFrames, SNAKE, SIM, ENABLE_TRIG_FRAME, ENABLE_TRIG_LINE, ENABLE_TRIG_PIXEL, SINGLE, X_POS, Y_POS);
