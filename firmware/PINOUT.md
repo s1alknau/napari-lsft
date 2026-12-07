@@ -73,8 +73,12 @@ correct.
 ### The two `GALVO SIG` headers
 
 Both carry the same arrangement. Measured with one DAC held at +2 V and the
-other at 0 V, driver disconnected. **Pin 1 is the outer pin nearest the board
-edge**, then 2 and 3 inwards.
+other at 0 V, driver disconnected.
+
+**Pin 1 is the end nearest the XIAO module** — on the horizontal header the
+pin closest to the chip, on the vertical header the topmost one — then 2 and
+3 away from it. An earlier version of this file put pin 1 at the outer pin
+nearest the board edge, which is the opposite end and wrong.
 
 | Pin | Function | Reads, at a commanded +2 V |
 |---|---|---|
@@ -109,16 +113,31 @@ against its stop and cooked the driver for weeks. The constants live in
 `napari_lsft/_galvo.py`; re-measure with `tools/galvo_test.py` if the board is
 ever swapped.
 
-**Open question:** which header belongs to DAC A and which to DAC B. Both are
-alive — each answered with the full 2 V while its DAC was driven — but they
-were read one after the other, so that alone does not pair them up. Settle it
-by holding one axis at 2 V and the other at 0, then reading pin 2 against
-pin 3 on *both* headers in that one state: only one may answer.
+**Which header is which DAC — settled 2026-11-04.** Driving one DAC alone at
+2 V with the other at 0 V, both chains wired, the pairing is unambiguous:
+**DAC A moves the lower mirror, DAC B the upper one.** Section 3 has the
+table and how it was taken.
 
-    galvoctl.py --axis X hold 2v     # then --axis Y, and compare
+**The silkscreen is wrong on one header and right on the other.** Read from
+the pin nearest the XIAO module, the **horizontal** header prints
+`GND` `−` `+` — the two signal legs the wrong way round against the
+measurement above, which gives `GND` `+` `−`. The **vertical** header prints
+`GND` `+` `−` from the top down, and there the legend agrees with the meter.
 
-This matters with two scanners fitted: swapped, the slow axis runs at sheet
-frequency.
+So the two connectors cannot be wired from the same printed legend, and a
+cable that is correct on one is reversed on the other. Reversed `+`/`−` is
+survivable — the mirror deflects the other way, same current — and it does
+**not** announce itself by standing still: a differential input fed a
+swapped pair still moves the mirror. Only a meter tells you.
+
+**The counting direction is settled**: GND sits at the end nearest the
+XIAO — confirmed on the rig by following the cable's GND wire, and
+consistent with the +2 V read across `+`/`−` at the driver, which a GND
+mix-up would have turned into roughly 1 V.
+
+Confusing a signal leg with GND is the one mistake here that costs hardware:
+the leg then sits on the driver's reference, which is internally tied to its
+ground, and an LM324 output works into a short.
 
 ---
 
@@ -166,16 +185,25 @@ for a minute each, then both together in opposite phase.
 The old rig also produced movement. It did so with a hot amplifier and a hot
 coil. Movement was never the test; staying cold is.
 
-### Power-up sequence that worked
+### Power-up and power-down sequence
 
 1. 12 V on the UC2 board — **check this first, every time.** A missing 12 V
    leaves ~150 mV on the signal headers and imitates a dead output stage
    perfectly. It cost an afternoon.
-2. Command both axes to 0 V and keep the port open to hold them there.
+2. **Start the 0 V hold and leave it running**, before the 24 V go on:
+
+       galvoctl.py --axis X hold 0v --seconds 3600
+
+   The port must stay open for the whole session. A command that sets 0 V
+   and exits does not hold — closing the port resets the board back to 4 V.
 3. Signal plugs on, then 24 V, hand on the switch, 15 s.
 4. Mirror settles to centre, one click, then silence. Anything continuous is
    the servo oscillating — switch off.
 5. Touch both galvos and both drivers before commanding anything.
+
+**Shutting down, in this order:** 24 V off *first*, hold process stopped
+*second*. The other way round leaves both mirrors at 4 V against a live
+supply. Same rule for any rewiring: supply off before the hold ends.
 
 ### Which mirror is which
 
@@ -183,22 +211,130 @@ The two scanners sit on one L-bracket, turned 90° against each other and
 offset in height — the usual X-Y pair, the beam going from the first mirror
 to the second.
 
-| | Mirror | Shaft | Beam sweeps |
-|---|---|---|---|
-| **DAC A** (X) | **upper** | vertical | horizontally |
-| **DAC B** (Y) | **lower** | horizontal | vertically |
+| | Mirror | Marked on the rig | `GALVO SIG` header | Shaft | Beam sweeps |
+|---|---|---|---|---|---|
+| **DAC A** (X) | **lower** | red **`A`** | horizontal | horizontal | vertically |
+| **DAC B** (Y) | **upper** | blue flag | vertical | vertical | horizontally |
 
-Upper and lower was read off the rig; the sweep directions follow from the
-shafts, since a mirror on a horizontal shaft tilts the beam up and down.
-**Both hold only for the bracket as mounted** — turn it in the beam path and
-they turn with it.
+Both scanners are flagged on the rig: a **red** marker on the lower one,
+labelled `A`, and a **blue** one on the upper. The lower is the scanner fed
+from the horizontal header. The two are identical and carry nothing else
+that distinguishes them, so those flags are the primary record — this table
+only repeats them.
 
-The firmware treats **Y as the fast axis**, so as wired the sheet stands
-vertical and DAC A pushes it sideways through the sample. For a horizontal
-sheet, swap the two signal plugs or rotate the bracket.
+Measured 2026-11-04: each DAC driven alone at 2 V against 0 V on the other,
+both chains fully wired, 100 s per axis, watching which mirror moved. One
+axis per run — alternating blocks inside a single run proved too easy to
+lose track of, and three attempts at it produced no usable answer.
 
-Worth labelling the two drivers `A` and `B` physically — the scanners are
-identical and nothing on them records which is which.
+**An earlier version of this table had the two mirrors the other way
+round.** It was read off a photograph rather than measured.
+
+The **sweep directions** are still derived from the shafts, not seen with a
+beam, and are the one part of this table that remains unverified. Confirm
+them once the laser is in the path. All of it holds only for the bracket as
+mounted — turn it and they turn with it.
+
+The firmware treats **Y as the fast axis**, which as wired is the **upper**
+mirror. If the sheet turns out to be formed by the lower one, swap the two
+signal plugs.
+
+Label the upper one `B` as well, so neither depends on memory.
+
+### Nothing in the set is defective
+
+The upper scanner stayed silent for a full session and looked like dead
+hardware. It was not. Each part was proved good by moving it into a position
+already known to work, one swap at a time:
+
+| Suspect | Test | Result |
+|---|---|---|
+| Upper galvo + 7-pin cable | run from the **lower** driver | moves |
+| Upper driver | run from the header the lower driver used | moves |
+| Second `GALVO SIG` header | run the upper chain from it | moves |
+
+What remains is the original signal cable to the upper driver, or a plug
+that was never properly seated. **Both galvos, both drivers and both outputs
+work** — worth stating plainly after the first driver was destroyed.
+
+The method matters more than the result: swap one thing at a time, and
+always move a *known-good* part into the suspect position. Driving the same
+axis again at a different amplitude cannot distinguish any of these cases,
+and several hours went into learning that.
+
+### After every reset the board stands at 4 V
+
+The single most dangerous property of this rig, found 2026-11-04 after
+several mirrors "moved by themselves" with nothing commanded.
+
+**Closing the serial port resets the S3**, and the firmware comes up with
+`X_POS = Y_POS = 2048`. On a unipolar output that is **+4.05 V — 80 % of
+full deflection, held continuously**, with no host attached to stop it.
+Measured directly:
+
+    0: X_POS=2048 (+4.05 V)  Y_POS=2048 (+4.05 V)  SINGLE=False
+    after park: 4068 4068
+
+So every `parked at 0 V, port closed` that `galvoctl.py` prints is undone a
+moment later by the reset that closing the port causes. The mirrors snap to
+4 V as the script exits. A session spent believing those messages left both
+drivers at **40–50 °C** — far above the "lukewarm" of a working run, and the
+same mechanism that destroyed the first driver.
+
+**The rule:** the resting state of this rig is *24 V off*, not *no script
+running*. Switch the supply off whenever no process is holding the port
+open, and switch it on only after a hold is already running.
+
+**And the hold itself is not a safeguard.** On 2026-11-04 the 3600 s hold
+ended on its own five times, after a few minutes each, with exit code 0 and
+the usual `parked at 0 V, port closed` — the sleep returns early, the port
+closes, the board resets to 4 V. Nobody is watching when that happens. A
+running hold is a convenience for taking measurements, not protection: the
+only thing that protects the drivers is the supply being off.
+
+**The fix** is in `firmware/galvo/src/main.cpp`: the `X_POS`/`Y_POS`
+initialisers and their `preferences.getInt` defaults now read **4068**.
+Two cautions when flashing it:
+
+- `saveParameters()` persists `X_POS` to NVS and `loadParameters()` restores
+  it in `app_main()`, so a stored value overrides the new compile-time
+  default either way. Erase NVS when flashing, or park at 0 V afterwards and
+  let it save once.
+- The status reply echoes the firmware *variable*, not the DAC. Confirm the
+  fix with a meter at the signal header right after a reset, not from
+  `status` alone.
+
+**An open question sits underneath all of this.** Every park already sets
+`SINGLE=true` and calls `saveParameters()`, and `app_main()` calls
+`loadParameters()` before it builds the renderer — so NVS should have been
+holding `X_POS=4068, SINGLE=true` long before the measurement above, and the
+board should already come up at 0 V. It does not: the reset reading was
+`2048 / SINGLE=False`, the compile-time defaults, as though the restore never
+happened. Either the read-only `preferences.begin("galvo", true)` finds no
+namespace, or the save does not land. Worth settling before trusting any
+power-on state — and note what `SINGLE=False` at boot means: the renderer
+*scans* from the moment the board starts, unasked.
+
+### The serial port disappears when the board is handled
+
+COM7 vanished three times on 2026-11-04, each time right after cables were
+moved — `list_ports` then shows **no ports at all**, not a busy one.
+Re-seating the USB plug brings it back, same VID:PID `303A:1001`, same
+serial.
+
+Two consequences, both of which cost time here:
+
+- **A silent port is indistinguishable from a dead output stage.** Before
+  suspecting hardware, check that the port exists. One line does it:
+  `python -c "import serial.tools.list_ports as lp; print([p.device for p in lp.comports()])"`
+- **Losing USB resets the S3**, and the DACs come back at whatever the
+  firmware sets, not necessarily 0 V — with the ±24 V live, that can leave a
+  mirror deflected and drawing current unattended. Keep both axes commanded
+  to 0 V while rewiring, and switch the 24 V off whenever the port is gone.
+
+Related: two `galvoctl.py` calls back to back fail. Closing the port makes
+the S3 re-enumerate, and the next open lands on a stale handle. Anything
+touching both axes in sequence belongs in **one process, one connection**.
 
 ---
 
