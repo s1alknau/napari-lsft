@@ -292,28 +292,43 @@ closes, the board resets to 4 V. Nobody is watching when that happens. A
 running hold is a convenience for taking measurements, not protection: the
 only thing that protects the drivers is the supply being off.
 
-**The fix** is in `firmware/galvo/src/main.cpp`: the `X_POS`/`Y_POS`
-initialisers and their `preferences.getInt` defaults now read **4068**.
-Two cautions when flashing it:
+**The fix**, in two steps.
 
-- `saveParameters()` persists `X_POS` to NVS and `loadParameters()` restores
-  it in `app_main()`, so a stored value overrides the new compile-time
-  default either way. Erase NVS when flashing, or park at 0 V afterwards and
-  let it save once.
-- The status reply echoes the firmware *variable*, not the DAC. Confirm the
-  fix with a meter at the signal header right after a reset, not from
-  `status` alone.
+First (November): the `X_POS`/`Y_POS` initialisers and their
+`preferences.getInt` defaults were changed to **4068**. That was not enough:
+it only governs SINGLE mode, `SINGLE` itself still came up `false` (the
+`2048 / SINGLE=False` reading above), and the board then *scanned*
+`0…2048` — **8.1 V down to 4.0 V** — from the moment it booted.
 
-**An open question sits underneath all of this.** Every park already sets
-`SINGLE=true` and calls `saveParameters()`, and `app_main()` calls
-`loadParameters()` before it builds the renderer — so NVS should have been
-holding `X_POS=4068, SINGLE=true` long before the measurement above, and the
-board should already come up at 0 V. It does not: the reset reading was
-`2048 / SINGLE=False`, the compile-time defaults, as though the restore never
-happened. Either the read-only `preferences.begin("galvo", true)` finds no
-namespace, or the save does not land. Worth settling before trusting any
-power-on state — and note what `SINGLE=False` at boot means: the renderer
-*scans* from the moment the board starts, unasked.
+Second (2026-12-09), so the power-on state no longer depends on NVS or on a
+host:
+
+- **Boot always holds at 0 V.** `loadParameters()` no longer restores
+  `SINGLE`, `X_POS` or `Y_POS`; it sets `SINGLE=true` and both positions to
+  4068 every time. Scan ranges are still restored, but scanning starts only
+  on an explicit `{"SINGLE": false}` or scan command.
+- **No DAC word can exceed 5 V.** Every SPI write goes through
+  `galvoSafeCode()` (`SPIRenderer.h`), which clamps codes to
+  **1571…4095**, i.e. 0…+5 V. This covers scans, offsets, point clouds and
+  SINGLE positions. The limits `GALVO_CODE_ZERO_V` / `GALVO_CODE_FULL_V`
+  mirror `napari_lsft/_galvo.py`; change both if the board is swapped.
+- **The DAC is written at once.** The vendor's 4 s LDAC "test" in the
+  renderer constructor is gone; the first DAC words after SPI init park
+  both axes at 0 V.
+- `tools/galvo/selftest.py` no longer parks at 2048 when it finishes, and its
+  staircase, sweep and `--park` stay inside 0…5 V. `galvoctl.py calibrate`
+  measures inside that window too.
+
+**Still unverified, and the reason the 24 V-off rule stands:** the window
+between power-up and the first DAC write (ESP32-S3 boot, a few hundred ms).
+The MCP4822 comes up in shutdown, which on this inverted board most likely
+reads as the *high-voltage* end. Measure it once with a scope on `+`/`−` at
+the driver while switching 12 V on: if it shows a pulse towards 8 V, the
+drivers must not be powered before the UC2 board has booted — a separate
+switch or a relay enabled by the firmware, not a shared supply.
+
+As before: the status reply echoes the firmware *variable*, not the DAC.
+Confirm with a meter at the signal header right after a reset.
 
 ### The serial port disappears when the board is handled
 

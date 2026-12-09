@@ -160,14 +160,12 @@ SPIRenderer::SPIRenderer(int xmin, int xmax, int ymin, int ymax, int xoffset, in
   // Set up the LDAC output
   gpio_set_direction((gpio_num_t)PIN_NUM_LDAC, GPIO_MODE_OUTPUT);
 
-  // Quick test of the LDAC pin
-  for (int i = 0; i < 2; i++)
-  {
-    gpio_set_level((gpio_num_t)PIN_NUM_LDAC, 0);
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    gpio_set_level((gpio_num_t)PIN_NUM_LDAC, 1);
-    vTaskDelay(pdMS_TO_TICKS(1000));
-  }
+  // The vendor firmware toggled LDAC here for 4 s as a "quick test". The DAC
+  // is not yet written at this point, so the scanners sat at whatever the
+  // MCP4822 powers up to for those 4 s -- on this inverted board that is the
+  // high-voltage end. Removed: the DAC is parked at 0 V the moment the bus is
+  // up (end of this constructor) and nothing may delay that.
+  gpio_set_level((gpio_num_t)PIN_NUM_LDAC, 1);
 
   // SPI bus configuration
   // MCP4822-E/SN
@@ -214,6 +212,9 @@ SPIRenderer::SPIRenderer(int xmin, int xmax, int ymin, int ymax, int xoffset, in
   gpio_set_level((gpio_num_t)PIN_NUM_CS, 0);
 
   printf("SPI Bus init ret = %s\n", esp_err_to_name(ret));
+
+  // First DAC words after power-up: both scanners to 0 V.
+  setSinglePosition(GALVO_CODE_ZERO_V, GALVO_CODE_ZERO_V);
 }
 
 void SPIRenderer::setParameters(int xmin, int xmax, int ymin, int ymax, int xoffset, int yoffset,
@@ -304,14 +305,14 @@ void SPIRenderer::drawFrame()
       spi_transaction_t t1 = {};
       t1.length = 16;
       t1.flags = SPI_TRANS_USE_TXDATA;
-      t1.tx_data[0] = (0b00110000 | ((dacXw >> 8) & 0x0F));
-      t1.tx_data[1] = (dacXw & 0xFF);
+      t1.tx_data[0] = (0b00110000 | ((galvoSafeCode(dacXw) >> 8) & 0x0F));
+      t1.tx_data[1] = (galvoSafeCode(dacXw) & 0xFF);
 
       spi_transaction_t t2 = {};
       t2.length = 16;
       t2.flags = SPI_TRANS_USE_TXDATA;
-      t2.tx_data[0] = (0b10110000 | ((dacYw >> 8) & 0x0F));
-      t2.tx_data[1] = (dacYw & 0xFF);
+      t2.tx_data[0] = (0b10110000 | ((galvoSafeCode(dacYw) >> 8) & 0x0F));
+      t2.tx_data[1] = (galvoSafeCode(dacYw) & 0xFF);
 
       // Update DAC
       fast_clear(PIN_NUM_LDAC);
@@ -406,14 +407,14 @@ void SPIRenderer::drawFrame()
       spi_transaction_t t1 = {};
       t1.length = 16;
       t1.flags = SPI_TRANS_USE_TXDATA;
-      t1.tx_data[0] = (0b00110000 | ((dacXw >> 8) & 0x0F));
-      t1.tx_data[1] = (dacXw & 0xFF);
+      t1.tx_data[0] = (0b00110000 | ((galvoSafeCode(dacXw) >> 8) & 0x0F));
+      t1.tx_data[1] = (galvoSafeCode(dacXw) & 0xFF);
 
       spi_transaction_t t2 = {};
       t2.length = 16;
       t2.flags = SPI_TRANS_USE_TXDATA;
-      t2.tx_data[0] = (0b10110000 | ((dacYw >> 8) & 0x0F));
-      t2.tx_data[1] = (dacYw & 0xFF);
+      t2.tx_data[0] = (0b10110000 | ((galvoSafeCode(dacYw) >> 8) & 0x0F));
+      t2.tx_data[1] = (galvoSafeCode(dacYw) & 0xFF);
 
       // Update DACs (atomic latch)
       GPIO.out_w1tc = (1U << PIN_NUM_LDAC);
@@ -461,8 +462,8 @@ void SPIRenderer::drawFrame()
       spi_transaction_t t2 = {};
       t2.length = 16;
       t2.flags = SPI_TRANS_USE_TXDATA;
-      t2.tx_data[0] = (0b10110000 | ((dacYw >> 8) & 0x0F));
-      t2.tx_data[1] = (dacYw & 0xFF);
+      t2.tx_data[0] = (0b10110000 | ((galvoSafeCode(dacYw) >> 8) & 0x0F));
+      t2.tx_data[1] = (galvoSafeCode(dacYw) & 0xFF);
 
       // Update DACs (atomic latch)
       GPIO.out_w1tc = (1U << PIN_NUM_LDAC);
@@ -585,14 +586,14 @@ void SPIRenderer::drawFrame_()
       spi_transaction_t t1 = {};
       t1.length = 16;
       t1.flags = SPI_TRANS_USE_TXDATA;
-      t1.tx_data[0] = (0b00110000 | ((dacXWithOffset >> 8) & 0x0F));
-      t1.tx_data[1] = (dacXWithOffset & 0xFF);
+      t1.tx_data[0] = (0b00110000 | ((galvoSafeCode(dacXWithOffset) >> 8) & 0x0F));
+      t1.tx_data[1] = (galvoSafeCode(dacXWithOffset) & 0xFF);
 
       spi_transaction_t t2 = {};
       t2.length = 16;
       t2.flags = SPI_TRANS_USE_TXDATA;
-      t2.tx_data[0] = (0b10110000 | ((dacYWithOffset >> 8) & 0x0F));
-      t2.tx_data[1] = (dacYWithOffset & 0xFF);
+      t2.tx_data[0] = (0b10110000 | ((galvoSafeCode(dacYWithOffset) >> 8) & 0x0F));
+      t2.tx_data[1] = (galvoSafeCode(dacYWithOffset) & 0xFF);
 
       // Fewer LDAC toggles: latch once per pixel
       GPIO.out_w1tc = (1U << PIN_NUM_LDAC);  // hold LDAC low
@@ -669,8 +670,8 @@ void SPIRenderer::drawFrame_()
       spi_transaction_t t2 = {};
       t2.length = 16;
       t2.flags = SPI_TRANS_USE_TXDATA;
-      t2.tx_data[0] = (0b10110000 | ((dacYWithOffset >> 8) & 0x0F));
-      t2.tx_data[1] = (dacYWithOffset & 0xFF);
+      t2.tx_data[0] = (0b10110000 | ((galvoSafeCode(dacYWithOffset) >> 8) & 0x0F));
+      t2.tx_data[1] = (galvoSafeCode(dacYWithOffset) & 0xFF);
 
       // Fewer LDAC toggles: latch once per pixel
       GPIO.out_w1tc = (1U << PIN_NUM_LDAC); // hold LDAC low
@@ -732,22 +733,23 @@ void SPIRenderer::start()
 ////////////////////////////////////////////////////////////////
 void SPIRenderer::setSinglePosition(int xpos, int ypos)
 {
-  // Clamp to valid DAC range (0-4095 for 12-bit DAC)
-  xpos = (xpos < 0) ? 0 : ((xpos > 4095) ? 4095 : xpos);
-  ypos = (ypos < 0) ? 0 : ((ypos > 4095) ? 4095 : ypos);
+  // Clamp to what the scanner may receive (0..5 V), so the log shows the
+  // value actually written.
+  xpos = galvoSafeCode(xpos);
+  ypos = galvoSafeCode(ypos);
 
   // Prepare SPI transactions for X and Y
   spi_transaction_t t1 = {};
   t1.length = 16;
   t1.flags = SPI_TRANS_USE_TXDATA;
-  t1.tx_data[0] = (0b00110000 | ((xpos >> 8) & 0x0F));
-  t1.tx_data[1] = (xpos & 0xFF);
+  t1.tx_data[0] = (0b00110000 | ((galvoSafeCode(xpos) >> 8) & 0x0F));
+  t1.tx_data[1] = (galvoSafeCode(xpos) & 0xFF);
 
   spi_transaction_t t2 = {};
   t2.length = 16;
   t2.flags = SPI_TRANS_USE_TXDATA;
-  t2.tx_data[0] = (0b10110000 | ((ypos >> 8) & 0x0F));
-  t2.tx_data[1] = (ypos & 0xFF);
+  t2.tx_data[0] = (0b10110000 | ((galvoSafeCode(ypos) >> 8) & 0x0F));
+  t2.tx_data[1] = (galvoSafeCode(ypos) & 0xFF);
 
   // Set LDAC low
   GPIO.out_w1tc = (1U << PIN_NUM_LDAC);
@@ -791,15 +793,15 @@ void SPIRenderer::draw()
         spi_transaction_t t1 = {};
         t1.length = 16; // 16 bits
         t1.flags = SPI_TRANS_USE_TXDATA;
-        t1.tx_data[0] = (0b00110000 | ((dacX >> 8) & 0x0F)); // Bit 5 = 1 (Gain = 1)
-        t1.tx_data[1] = (dacX & 0xFF);
+        t1.tx_data[0] = (0b00110000 | ((galvoSafeCode(dacX) >> 8) & 0x0F)); // Bit 5 = 1 (Gain = 1)
+        t1.tx_data[1] = (galvoSafeCode(dacX) & 0xFF);
 
         // SPI transaction for channel B (Y-axis)
         spi_transaction_t t2 = {};
         t2.length = 16;
         t2.flags = SPI_TRANS_USE_TXDATA;
-        t2.tx_data[0] = (0b10110000 | ((dacY >> 8) & 0x0F)); // Bit 5 = 1 (Gain = 1)
-        t2.tx_data[1] = (dacY & 0xFF);
+        t2.tx_data[0] = (0b10110000 | ((galvoSafeCode(dacY) >> 8) & 0x0F)); // Bit 5 = 1 (Gain = 1)
+        t2.tx_data[1] = (galvoSafeCode(dacY) & 0xFF);
 
         // Latch the DAC
         gpio_set_level((gpio_num_t)PIN_NUM_LDAC, 0);
@@ -891,14 +893,14 @@ void SPIRenderer::renderPointCloud()
     spi_transaction_t t1 = {};
     t1.length = 16;
     t1.flags = SPI_TRANS_USE_TXDATA;
-    t1.tx_data[0] = (0b00110000 | ((dacXWithOffset >> 8) & 0x0F));
-    t1.tx_data[1] = (dacXWithOffset & 0xFF);
+    t1.tx_data[0] = (0b00110000 | ((galvoSafeCode(dacXWithOffset) >> 8) & 0x0F));
+    t1.tx_data[1] = (galvoSafeCode(dacXWithOffset) & 0xFF);
 
     spi_transaction_t t2 = {};
     t2.length = 16;
     t2.flags = SPI_TRANS_USE_TXDATA;
-    t2.tx_data[0] = (0b10110000 | ((dacYWithOffset >> 8) & 0x0F));
-    t2.tx_data[1] = (dacYWithOffset & 0xFF);
+    t2.tx_data[0] = (0b10110000 | ((galvoSafeCode(dacYWithOffset) >> 8) & 0x0F));
+    t2.tx_data[1] = (galvoSafeCode(dacYWithOffset) & 0xFF);
 
     // Send SPI data and latch
     gpio_set_level((gpio_num_t)PIN_NUM_LDAC, 0);
