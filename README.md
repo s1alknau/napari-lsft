@@ -48,6 +48,9 @@ protocol, so the napari plugin, ImSwitch and
 [firmware/README.md](firmware/README.md) for the pin map, flashing and —
 importantly — the rotation calibration.
 
+The electronics sit in a 3D-printed enclosure. Print files and a step-by-step
+assembly guide are in [hardware/galvo-box/](hardware/galvo-box/README.md).
+
 ## Installation
 
 ```bash
