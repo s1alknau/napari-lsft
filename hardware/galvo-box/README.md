@@ -57,6 +57,7 @@ The files in [`stl/`](stl/) are already in print orientation. Every part fits a 
 | Lid → enclosure | ISO 4762 M3×10 | ISO 4032 nut in the nut trap | 4 |
 
 You also need:
+
 - 4 self-adhesive rubber feet, Ø ≤ 12 mm,
 - 1 cable tie,
 - about 22 M3 hex nuts (ISO 4032).
@@ -79,12 +80,13 @@ Tools: 2.5 mm hex key, a small screwdriver for the board screws, and tweezers or
 ![Nut traps](images/02_enclosure_nut_traps.png)
 
 3. Push one M3 nut into each nut trap. There are 12 traps in four corner pillars and ribs:
-   - 4 for the lid, near the top of the corner pillars,
-   - 4 for the shelf, in the support ribs, about 4 mm below the shelf,
-   - 4 for the clamp frame, at the front pillars.
+    - 4 for the lid, near the top of the corner pillars,
+    - 4 for the shelf, in the support ribs, about 4 mm below the shelf,
+    - 4 for the clamp frame, at the front pillars.
 4. Check that a screw finds each nut: run an M3 screw in through the hole and back out. If a nut is loose, a drop of glue or a strip of tape keeps it in place.
 
 The open areas in the walls have these jobs:
+
 - **Front window** (top of the front wall): OSOYOO USB and power, UC2 USB, the galvo cables and the stepper motor cable.
 - **Right side:** laser cables.
 - **Left wall, upper slot:** spare.
@@ -124,8 +126,8 @@ The mains cable leaves through the rear cutout. The two-part cable plate closes 
 2. Set the sled on the floor at the front so the drivers face the two openings in the front wall.
 3. Fix the sled from below with 2 × M3×10, nuts on top of the sled.
 4. Put the clamp frame on the outside of the front wall. Clamp the two driver plates with the 4 inner M3×14 screws and nuts.
-   - The 4 inner screws are enough to hold the frame.
-   - The 4 outer screws (M3×12 into the nut traps) are optional.
+    - The 4 inner screws are enough to hold the frame.
+    - The 4 outer screws (M3×12 into the nut traps) are optional.
 5. Mount the 40 mm fan on the inside of the left wall: 4 × M3×16 with nuts.
 
 The X driver is drawn red and the Y driver blue. Which mirror each one moves is recorded in [PINOUT.md](../../firmware/PINOUT.md) ("Which mirror is which").
@@ -147,6 +149,7 @@ Each adapter is fastened with 4 × ISO 4762 M3×8 from above, through the raised
 The red **P** holes are the four shelf screws (step 7). Keep them free.
 
 Each adapter's rings line up with grid holes in only one position, so if all four rings sit centred over holes, the adapter is in the right place.
+
 - **ULN2003:** its square 10 × 10 mm pattern also fits rotated. Turn it so the motor cable can run to the front.
 - **UC2:** orient it so the SMA trigger sockets are at the front, under the lid window.
 
@@ -171,8 +174,8 @@ The UC2 adapter's bosses are Ø10 mm. If a board hole does not line up, you can 
 ![Shelf installed](images/10_assembled_open.png)
 
 1. Before the shelf goes in, connect everything that sits under it:
-   - PSU outputs → galvo drivers (±24 V).
-   - Signal cables from the UC2 board's `GALVO SIG` headers down to the drivers. Mind the pin-1 note in [PINOUT.md](../../firmware/PINOUT.md).
+    - PSU outputs → galvo drivers (±24 V).
+    - Signal cables from the UC2 board's `GALVO SIG` headers down to the drivers. Mind the pin-1 note in [PINOUT.md](../../firmware/PINOUT.md).
 2. Route these cables through the two cut-outs in the shelf.
 3. Lower the shelf onto the support ribs and fix it with 4 × ISO 4762 M3×12 into the nut traps (the red **P** holes in step 5).
 
@@ -204,6 +207,7 @@ This is how the rig is cabled now:
 ## Earlier enclosure (Korpus v1)
 
 The first printed body used M3 heat-set inserts and a 3 mm floor. With it:
+
 - use M3×8 into the inserts for the lid and the outer clamp-frame screws;
 - use self-adhesive feet at least 5 mm high, so the screw heads under the floor clear the table.
 
