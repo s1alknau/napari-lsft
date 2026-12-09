@@ -27,6 +27,8 @@ All images are rendered from the CAD model (Autodesk Inventor). The electronics 
 
 The files in [`stl/`](stl/) are already in print orientation. Every part fits a 256 × 256 × 256 mm bed (Bambu Lab A1).
 
+**Supports:** where a part needs support, use **tree supports** (Bambu Studio: *Support → Type → tree(auto)*). They touch the part only at a few points, come off cleanly, and keep the nut traps and counterbores free.
+
 | File | Part | Qty |
 |---|---|---|
 | `Korpus_v2.stl` | Enclosure body, 6 mm floor with counterbores, nut traps and foot pockets | 1 |
