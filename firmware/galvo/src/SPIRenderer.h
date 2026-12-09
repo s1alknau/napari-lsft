@@ -60,6 +60,28 @@ static const char *TAG = "Renderer";
 #endif
 
 
+// ---------------------------------------------------------------------------
+// Galvo safety limits -- the one place the firmware knows what the scanner
+// may receive. Mirror of napari_lsft/_galvo.py; re-measure both if the board
+// is swapped (tools/galvo_test.py).
+//
+// This board's output is unipolar and inverted:  V = 8.147 V - 2.0027 mV * code
+//   code 4068 -> 0 V   (rest, no holding current)
+//   code 1571 -> +5 V  (the scanner's full rated input)
+//   code    0 -> +8.1 V (beyond the scanner's input -- never allowed)
+// Every DAC word goes through galvoSafeCode(), so no command, offset, scan
+// range or point cloud can put more than 5 V on a scanner.
+// ---------------------------------------------------------------------------
+#define GALVO_CODE_ZERO_V 4068
+#define GALVO_CODE_FULL_V 1571
+
+static inline int galvoSafeCode(int code)
+{
+  if (code < GALVO_CODE_FULL_V) return GALVO_CODE_FULL_V;
+  if (code > 4095) return 4095;
+  return code;
+}
+
 typedef struct spi_device_t *spi_device_handle_t; ///< Handle for a device on a SPI bus
 
 class SPIRenderer

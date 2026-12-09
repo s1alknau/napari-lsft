@@ -175,7 +175,12 @@ def cmd_calibrate(g, args):
     Read the differential voltage at the driver's signal input at each step,
     then feed the pairs to ``fit``.
     """
-    codes = [round(DAC_MAX * f) for f in (0.25, 0.375, 0.5, 0.625, 0.75)]
+    # Inside the firmware's safe window (DAC_FULL_CODE..DAC_ZERO_CODE): the
+    # firmware clamps anything outside it, so codes there would not be sent.
+    # A swapped board with a different line needs the firmware constants
+    # (GALVO_CODE_* in SPIRenderer.h) updated before this can measure it.
+    span = DAC_ZERO_CODE - DAC_FULL_CODE
+    codes = [DAC_ZERO_CODE - round(span * f) for f in (0.1, 0.3, 0.5, 0.7, 0.9)]
     print(f"\n{len(codes)} codes of {args.hold:.0f} s on {args.axis}")
     print("measure '-' against '+' at the driver's signal input\n")
     for i, code in enumerate(codes, 1):

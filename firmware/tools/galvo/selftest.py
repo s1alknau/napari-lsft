@@ -11,16 +11,19 @@ Needs only pyserial, so it runs without napari or ImSwitch:
     python galvo_selftest.py --port COM7               # everything
     python galvo_selftest.py --port COM7 --staircase   # DC steps, for a meter
     python galvo_selftest.py --port COM7 --sweep       # visible sweep only
-    python galvo_selftest.py --port COM7 --park 2048   # hold one position
+    python galvo_selftest.py --port COM7 --park 4068   # hold one position (4068 = 0 V)
 
 ## What to measure
 
 **Staircase** is the decisive test and needs no optics. The board is put in
 SINGLE mode, which holds the mirrors at a fixed DAC code, and stepped through
-0 / 1024 / 2048 / 3072 / 4095. Put a multimeter on the X (and then Y)
-differential output and read it at each step: the voltage must move
-monotonically across roughly the full +/-10 V. If it does, DAC, op-amp stage
-and wiring are all good and anything still wrong is mechanical or optical.
+4068 / 3444 / 2820 / 2195 / 1571, i.e. 0 / 1.25 / 2.5 / 3.75 / 5 V. Put a
+multimeter on the X (and then Y) differential output and read it at each
+step: the voltage must rise monotonically from 0 V to about +5 V. This board's
+output is unipolar and inverted (V = 8.147 V - 2.0027 mV * code), and the
+firmware refuses anything above 5 V -- codes below 1571 are clamped to it.
+If it does, DAC, op-amp stage and wiring are all good and anything still
+wrong is mechanical or optical.
 
 If the voltage does not move at all, the fault is before the connector --
 suspect the SPI wiring to the MCP4822 (SCK GPIO7, SDI GPIO9, CS GPIO8,
@@ -42,6 +45,12 @@ except ImportError:
     sys.exit("pyserial is required:  pip install pyserial")
 
 DAC_MAX = 4095
+# Mirror of napari_lsft/_galvo.py and the firmware's galvoSafeCode(). This
+# script needs only pyserial, so the constants are repeated here.
+DAC_ZERO_CODE = 4068   # 0 V -- rest, the only safe park
+DAC_FULL_CODE = 1571   # +5 V -- the scanner's full rated input
+DAC_V_AT_CODE_0 = 8.147
+DAC_V_PER_CODE = -0.0020027
 
 
 class Board:
@@ -101,16 +110,18 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
 
 def volts(code: int) -> str:
     """Roughly what the differential output should read at this DAC code."""
-    return f"{(code / DAC_MAX * 20.0) - 10.0:+6.1f} V"
+    code = max(DAC_FULL_CODE, min(DAC_MAX, code))   # what the firmware sends
+    return f"{max(0.0, DAC_V_AT_CODE_0 + DAC_V_PER_CODE * code):+6.2f} V"
 
 
 def staircase(board: Board, axis: str, dwell: float, results: list):
     print(f"\n--- {axis} staircase: put the meter on the {axis} output ---")
     key = "X_POS" if axis == "X" else "Y_POS"
     other = "Y_POS" if axis == "X" else "X_POS"
-    for code in (0, 1024, 2048, 3072, DAC_MAX):
+    span = DAC_ZERO_CODE - DAC_FULL_CODE
+    for code in (DAC_ZERO_CODE - round(span * f) for f in (0, .25, .5, .75, 1)):
         r = board.send({"task": "/galvo_act", "SINGLE": True,
-                        key: code, other: 2048})
+                        key: code, other: DAC_ZERO_CODE})
         ok = bool(r) and r.get("status") == "success"
         print(f"   {axis} = {code:>4}   expect about {volts(code)}"
               f"   {'ok' if ok else 'NO REPLY'}", flush=True)
@@ -148,7 +159,7 @@ def main(argv=None) -> int:
             return 1
 
         if args.park is not None:
-            code = max(0, min(DAC_MAX, args.park))
+            code = max(DAC_FULL_CODE, min(DAC_MAX, args.park))
             r = board.send({"task": "/galvo_act", "SINGLE": True,
                             "X_POS": code, "Y_POS": code})
             results.append(check(f"parked at {code}",
@@ -168,9 +179,11 @@ def main(argv=None) -> int:
             # Short commands, slow axis parked first: that collapses the frame
             # so the ones after it are answered quickly.
             for payload in (
-                {"task": "/galvo_act", "X_MIN": 2048, "X_MAX": 2048},
+                {"task": "/galvo_act", "X_MIN": DAC_ZERO_CODE,
+                 "X_MAX": DAC_ZERO_CODE},
                 {"task": "/galvo_act", "STEP_X": 1, "STEP_Y": 8},
-                {"task": "/galvo_act", "Y_MIN": 256, "Y_MAX": 3840},
+                {"task": "/galvo_act", "Y_MIN": DAC_FULL_CODE,
+                 "Y_MAX": DAC_ZERO_CODE},
                 {"task": "/galvo_act", "tPixelDwelltime": 200, "SNAKE": True},
                 {"task": "/galvo_act", "SINGLE": False},
             ):
@@ -185,10 +198,11 @@ def main(argv=None) -> int:
                                  f"Y {back.get('Y_MIN')}..{back.get('Y_MAX')} "
                                  f"step {back.get('STEP_Y')}"))
     finally:
-        # Leave the mirrors somewhere defined rather than mid-scan.
+        # Leave the mirrors at rest (0 V) rather than mid-scan. Not 2048:
+        # on this board that is +4 V, 80 % deflection, held indefinitely.
         try:
             board.send({"task": "/galvo_act", "SINGLE": True,
-                        "X_POS": 2048, "Y_POS": 2048})
+                        "X_POS": DAC_ZERO_CODE, "Y_POS": DAC_ZERO_CODE})
         except Exception:
             pass
         board.close()

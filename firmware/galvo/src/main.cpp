@@ -54,7 +54,7 @@ bool ENABLE_TRIG_LINE = true;   // Enable line trigger
 bool ENABLE_TRIG_PIXEL = true;  // Enable pixel trigger
 
 // Single point positioning mode
-bool SINGLE = false;  // Single point mode (stationary position)
+bool SINGLE = true;   // Single point mode (stationary position) -- the boot state, see loadParameters()
 // 4068, not 2048. This board's signal output is unipolar: 0 V sits at code
 // 4068 and the voltage falls as the code rises, so 2048 is +4 V -- 80 % of
 // full deflection, held continuously from the moment the board boots. The
@@ -116,10 +116,16 @@ void loadParameters() {
   ENABLE_TRIG_FRAME = preferences.getBool("TRIG_FRAME", true);
   ENABLE_TRIG_LINE = preferences.getBool("TRIG_LINE", true);
   ENABLE_TRIG_PIXEL = preferences.getBool("TRIG_PIXEL", true);
-  SINGLE = preferences.getBool("SINGLE", false);
-  X_POS = preferences.getInt("X_POS", 4068);  // 0 V -- see the note above
-  Y_POS = preferences.getInt("Y_POS", 4068);
   preferences.end();
+
+  // Boot always parks both scanners at 0 V, whatever was stored. The stored
+  // SINGLE / X_POS / Y_POS are deliberately *not* restored: a board that
+  // last scanned, or last held some other position, must not resume that on
+  // its own after a power cycle or a serial-port reset -- the drivers may be
+  // live with nobody watching. Scanning starts only on an explicit command.
+  SINGLE = true;
+  X_POS = GALVO_CODE_ZERO_V;
+  Y_POS = GALVO_CODE_ZERO_V;
   ESP_LOGI(TAG, "Parameters loaded from preferences: X_MIN=%d X_MAX=%d Y_MIN=%d Y_MAX=%d X_OFF=%d Y_OFF=%d STEP_X=%d STEP_Y=%d tPixelDwell=%d nFrames=%d SNAKE=%d SIM=%d TRIG_F=%d TRIG_L=%d TRIG_P=%d SINGLE=%d X_POS=%d Y_POS=%d",
            X_MIN, X_MAX, Y_MIN, Y_MAX, X_OFFSET, Y_OFFSET, STEP_X, STEP_Y, tPixelDwelltime, nFrames, SNAKE, SIM, ENABLE_TRIG_FRAME, ENABLE_TRIG_LINE, ENABLE_TRIG_PIXEL, SINGLE, X_POS, Y_POS);
 }
@@ -185,9 +191,9 @@ void handleJSON(const String &jsonString) {
         X_POS = doc["X_POS"] | X_POS;
         Y_POS = doc["Y_POS"] | Y_POS;
 
-        // Clamp to valid DAC range
-        X_POS = (X_POS < 0) ? 0 : ((X_POS > 4095) ? 4095 : X_POS);
-        Y_POS = (Y_POS < 0) ? 0 : ((Y_POS > 4095) ? 4095 : Y_POS);
+        // Clamp to what the scanner may receive (0..5 V)
+        X_POS = galvoSafeCode(X_POS);
+        Y_POS = galvoSafeCode(Y_POS);
 
         // Save parameters
         saveParameters();
