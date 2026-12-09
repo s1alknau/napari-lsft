@@ -5,10 +5,11 @@ The galvo box holds all of the rig's electronics in one 3D-printed enclosure (22
 - the ESP32 that switches the lasers and turns the capillary (OSOYOO ESP32 breakout),
 - the UC2 galvo interface board,
 - the ULN2003 stepper driver,
-- the 24 V → 12 V DC/DC converter,
 - the two galvo current drivers,
 - the ±24 V power supply,
 - a 40 mm fan.
+
+The 24 V → 12 V DC/DC converter is not in the box. It is mounted outside, so its adapter plate is not part of this build.
 
 Pin maps and wiring are in [firmware/PINOUT.md](../../firmware/PINOUT.md). This guide covers the mechanical assembly.
 
@@ -37,7 +38,6 @@ The files in [`stl/`](stl/) are already in print orientation. Every part fits a 
 | `Adapter_OSOYOO.stl` | Adapter plate for the OSOYOO ESP32 | 1 |
 | `Adapter_UC2_v2.stl` | Adapter plate for the UC2 galvo board | 1 |
 | `Adapter_ULN2003.stl` | Adapter plate for the ULN2003 stepper driver | 1 |
-| `Adapter_DCDC.stl` | Adapter plate for the DC/DC converter | 1 |
 | `Kabelblende_Netzteil_v2_2teilig.stl` | Two-part snap-in cable plate for the mains cable (both halves in one file) | 1 |
 
 ## Hardware
@@ -51,8 +51,8 @@ The files in [`stl/`](stl/) are already in print orientation. Every part fits a 
 | Clamp frame → drivers (inner screws) | ISO 4762 M3×14 | ISO 4032 nut, no washer | 4 |
 | Clamp frame → enclosure (outer screws, optional) | ISO 4762 M3×12 | ISO 4032 nut in the nut trap | 4 |
 | Fan → left wall | M3×16 or fan screws | ISO 4032 nut | 4 |
-| Adapter plates → shelf | ISO 4762 M3×8 | Ø2.8 in the shelf, self-tapping | 16 |
-| Boards → adapter bosses | M3×5 to M3×8 | Ø2.8 × 9 in the boss, self-tapping | 14 |
+| Adapter plates → shelf | ISO 4762 M3×8 | Ø2.8 in the shelf, self-tapping | 12 |
+| Boards → adapter bosses | M3×5 to M3×8 | Ø2.8 × 9 in the boss, self-tapping | 12 |
 | Shelf → enclosure ribs | ISO 4762 M3×12 | ISO 4032 nut in the nut trap | 4 |
 | Lid → enclosure | ISO 4762 M3×10 | ISO 4032 nut in the nut trap | 4 |
 
@@ -85,8 +85,9 @@ Tools: 2.5 mm hex key, a small screwdriver for the board screws, and tweezers or
 4. Check that a screw finds each nut: run an M3 screw in through the hole and back out. If a nut is loose, a drop of glue or a strip of tape keeps it in place.
 
 The open areas in the walls have these jobs:
-- **Front window** (top of the front wall): USB and power to the OSOYOO, laser cables, USB to the UC2 board.
-- **Left wall, upper slot:** stepper motor cable.
+- **Front window** (top of the front wall): OSOYOO USB and power, UC2 USB, the galvo cables and the stepper motor cable.
+- **Right side:** laser cables.
+- **Left wall, upper slot:** spare.
 - **Left wall, round opening:** 40 mm fan.
 - **Right wall:** exhaust slots.
 - **Rear wall:** mains cable, plus a round hole for an optional M16 cable gland.
@@ -142,12 +143,11 @@ Each adapter is fastened with 4 × ISO 4762 M3×8 from above, through the raised
 | OSOYOO (purple) | O1 (20, 20), O2 (90, 20), O3 (30, 70), O4 (90, 70) | O1 and O2: second row from the front, 2nd and 9th hole from the left. O3 and O4: 5 rows further back. |
 | ULN2003 (orange) | S1 (30, 140), S2 (40, 140), S3 (30, 150), S4 (40, 150) | Second and third row behind the left cable cutout, 3rd and 4th hole from the left. |
 | UC2 (teal) | U1 (120, 10), U2 (160, 10), U3 (120, 100), U4 (150, 100) | U1 and U2: front row (y = 10). U3 and U4: 10th row from the front (y = 100). |
-| DC/DC (green) | D1 (130, 120), D2 (140, 120), D3 (140, 130), D4 (150, 130) | 12th and 13th row from the front, just in front of the large right cutout. |
 
 The red **P** holes are the four shelf screws (step 7). Keep them free.
 
 Each adapter's rings line up with grid holes in only one position, so if all four rings sit centred over holes, the adapter is in the right place.
-- **ULN2003:** its square 10 × 10 mm pattern also fits rotated. Turn it so the white motor connector points to the left wall.
+- **ULN2003:** its square 10 × 10 mm pattern also fits rotated. Turn it so the motor cable can run to the front.
 - **UC2:** orient it so the SMA trigger sockets are at the front, under the lid window.
 
 ![Adapters on the shelf](images/08_shelf_adapters.png)
@@ -161,9 +161,8 @@ Screw each board onto the bosses of its adapter. The screws self-tap into the Ø
 | Board | Hole pattern | Screws |
 |---|---|---|
 | OSOYOO ESP32 | 71 × 67 mm, holes 5 mm from the short edges and 2.5 mm from the long edges. USB and the Vin barrel jack face the front. | 4 × M3×5 |
-| ULN2003 | 4 bosses. The pattern is from the CAD model and not yet measured on the board. | 4 × M3×5 |
+| ULN2003 | 4 bosses, checked on the board: it fits. | 4 × M3×5 |
 | UC2 galvo board (50 × 99.2 mm, without its cube frames) | 4 bosses, taken from the old UC2 carrier. SMA trigger sockets at the front. | 4 × M3×5 to M3×8 |
-| DC/DC 24 V → 12 V | 4 bosses | 4 × M3×5 to M3×8 |
 
 The UC2 adapter's bosses are Ø10 mm. If a board hole does not line up, you can drill a new Ø2.5 hole in the same boss.
 
@@ -172,21 +171,23 @@ The UC2 adapter's bosses are Ø10 mm. If a board hole does not line up, you can 
 ![Shelf installed](images/10_assembled_open.png)
 
 1. Before the shelf goes in, connect everything that sits under it:
-   - PSU outputs → galvo drivers (±24 V), and PSU → DC/DC input.
+   - PSU outputs → galvo drivers (±24 V).
    - Signal cables from the UC2 board's `GALVO SIG` headers down to the drivers. Mind the pin-1 note in [PINOUT.md](../../firmware/PINOUT.md).
 2. Route these cables through the two cut-outs in the shelf.
 3. Lower the shelf onto the support ribs and fix it with 4 × ISO 4762 M3×12 into the nut traps (the red **P** holes in step 5).
 
 ## Step 8 — Cable routing
 
+This is how the rig is cabled now:
+
 | Cable | Exit |
 |---|---|
-| OSOYOO USB and Vin (DC jack) | Front window, directly in front of the board |
-| Laser cables | Front window, below the USB cable, bent in the same direction |
-| UC2 USB | Angled cable out of the right-hand front window |
-| Stepper motor (ULN2003 → 28BYJ-48) | Slot in the left wall |
+| OSOYOO USB and Vin (DC jack) | Front, directly in front of the board |
+| UC2 USB | Front, angled cable |
+| Galvo cables | Front |
+| Stepper motor (ULN2003 → 28BYJ-48) | Front |
+| Laser cables | Right side |
 | Mains | Rear cable plate |
-| Galvo cables | Slot in the right-hand part of the front wall |
 
 ## Step 9 — Lid
 
@@ -197,7 +198,6 @@ The UC2 adapter's bosses are Ø10 mm. If a board hole does not line up, you can 
 
 ## Open points
 
-- **ULN2003 hole pattern.** The four bosses come from the model and have not been measured on the board. Check them with a caliper before printing, or drill new holes in the bosses.
 - **PSU height in the model.** The placeholder is 38 mm tall and the real PSU is 39 mm. The 1 mm gap below the shelf already allows for the real height.
 - **Cable plate.** The snap fit and the strain relief have not been tested on a print yet.
 
