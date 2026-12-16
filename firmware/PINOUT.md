@@ -75,6 +75,11 @@ correct.
 Both carry the same arrangement. Measured with one DAC held at +2 V and the
 other at 0 V, driver disconnected.
 
+They are silkscreened **`J1005`**, marked `L`, and **`J1006`**, marked `R`,
+both XH bodies. Use those designators: they are printed on the board and
+cannot be mixed up, where “horizontal” and “vertical” depend on how the
+board is mounted.
+
 **Pin 1 is the end nearest the XIAO module** — on the horizontal header the
 pin closest to the chip, on the vertical header the topmost one — then 2 and
 3 away from it. An earlier version of this file put pin 1 at the outer pin
@@ -87,7 +92,8 @@ nearest the board edge, which is the opposite end and wrong.
 | **3** | **`−`** | −1 V |
 
 All three pairs were read on both headers and agree on one solution; there is
-no second reading of the numbers.
+no second reading of the numbers. **The middle pin is `+` on both** — re-confirmed
+at the board 2026-12-16.
 
 **GND is an outer pin, not the middle one.** An earlier version of this file
 claimed the opposite. Wired that way, an op-amp output lands on the driver's
@@ -119,9 +125,9 @@ ever swapped.
 table and how it was taken.
 
 **The silkscreen is wrong on one header and right on the other.** Read from
-the pin nearest the XIAO module, the **horizontal** header prints
+the pin nearest the XIAO module, **`J1005`** prints
 `GND` `−` `+` — the two signal legs the wrong way round against the
-measurement above, which gives `GND` `+` `−`. The **vertical** header prints
+measurement above, which gives `GND` `+` `−`. **`J1006`** prints
 `GND` `+` `−` from the top down, and there the legend agrees with the meter.
 
 So the two connectors cannot be wired from the same printed legend, and a
@@ -170,6 +176,10 @@ Straight from the UC2 board's `GALVO SIG` headers, `+` to `+`, `−` to `−`,
 GND to `G`. The pin *order* differs between the two boards, so the cable is
 not a straight-through: GND is an outer pin on the UC2 side.
 
+**Three wires per plug** — red, yellow and black, all three pins populated on
+both headers, confirmed 2026-12-16. GND really is carried; the pair does not
+float at the driver input.
+
 ### Verified, 2026-11-02
 
 Both chains were run at 0.5 V — about 10 % deflection — toggling against 0 V
@@ -213,8 +223,8 @@ to the second.
 
 | | Mirror | Marked on the rig | `GALVO SIG` header | Shaft | Beam sweeps |
 |---|---|---|---|---|---|
-| **DAC A** (X) | **lower** | red **`A`** | horizontal | horizontal | vertically |
-| **DAC B** (Y) | **upper** | blue flag | vertical | vertical | horizontally |
+| **DAC A** (X) | **lower** | red **`A`** | **`J1005`** (`L`) | horizontal | vertically |
+| **DAC B** (Y) | **upper** | blue flag | **`J1006`** (`R`) | vertical | horizontally |
 
 Both scanners are flagged on the rig: a **red** marker on the lower one,
 labelled `A`, and a **blue** one on the upper. The lower is the scanner fed
@@ -325,8 +335,8 @@ headers, red on `+` (the middle pin), black on `−`:
 
 | Chain | Header | Reading | Codes off 4068 | Of full deflection |
 |---|---|---|---|---|
-| **A** — lower mirror | horizontal | **+40 mV** | 20 | 0.8 % |
-| **B** — upper mirror | vertical | **+25.6 mV** | 13 | 0.5 % |
+| **A** — lower mirror | `J1005` (`L`) | **+40 mV** | 20 | 0.8 % |
+| **B** — upper mirror | `J1006` (`R`) | **+25.6 mV** | 13 | 0.5 % |
 
 What this replaced was 4.05 V, 2000 codes, 80 % of deflection — a factor of
 100. At well under a percent the servo draws no appreciable holding current,
