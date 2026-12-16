@@ -190,20 +190,20 @@ coil. Movement was never the test; staying cold is.
 1. 12 V on the UC2 board — **check this first, every time.** A missing 12 V
    leaves ~150 mV on the signal headers and imitates a dead output stage
    perfectly. It cost an afternoon.
-2. **Start the 0 V hold and leave it running**, before the 24 V go on:
-
-       galvoctl.py --axis X hold 0v --seconds 3600
-
-   The port must stay open for the whole session. A command that sets 0 V
-   and exits does not hold — closing the port resets the board back to 4 V.
+2. **The board holds 0 V from boot by itself** — since 2026-12-09, measured
+   2026-12-16. No host process is needed to establish it, and closing the
+   port no longer parks the mirrors at 4 V. The `galvoctl.py` hold is a
+   convenience for commanding positions, not a safety measure, and never was.
 3. Signal plugs on, then 24 V, hand on the switch, 15 s.
 4. Mirror settles to centre, one click, then silence. Anything continuous is
    the servo oscillating — switch off.
 5. Touch both galvos and both drivers before commanding anything.
 
-**Shutting down, in this order:** 24 V off *first*, hold process stopped
-*second*. The other way round leaves both mirrors at 4 V against a live
-supply. Same rule for any rewiring: supply off before the hold ends.
+**Shutting down:** 24 V off *first*, before anything else is touched. The
+reason changed in December 2026 but the rule did not: the board now holds
+0 V without a host, so no process can strand the mirrors at 4 V — but the
+power-up window below is still unmeasured, and the supply being off is the
+only thing that covers it. Same rule for any rewiring.
 
 ### Which mirror is which
 
@@ -262,7 +262,7 @@ always move a *known-good* part into the suspect position. Driving the same
 axis again at a different amplitude cannot distinguish any of these cases,
 and several hours went into learning that.
 
-### After every reset the board stands at 4 V
+### After every reset the board stood at 4 V — fixed, and measured
 
 The single most dangerous property of this rig, found 2026-11-04 after
 several mirrors "moved by themselves" with nothing commanded.
@@ -318,6 +318,43 @@ host:
 - `tools/galvo/selftest.py` no longer parks at 2048 when it finishes, and its
   staircase, sweep and `--park` stay inside 0…5 V. `galvoctl.py calibrate`
   measures inside that window too.
+
+**Verified on the rig, 2026-12-16.** Firmware flashed, board reset by closing
+the serial port, 12 V on the UC2 board, 24 V off. Meter at both `GALVO SIG`
+headers, red on `+` (the middle pin), black on `−`:
+
+| Chain | Header | Reading | Codes off 4068 | Of full deflection |
+|---|---|---|---|---|
+| **A** — lower mirror | horizontal | **+40 mV** | 20 | 0.8 % |
+| **B** — upper mirror | vertical | **+25.6 mV** | 13 | 0.5 % |
+
+What this replaced was 4.05 V, 2000 codes, 80 % of deflection — a factor of
+100. At well under a percent the servo draws no appreciable holding current,
+which is the condition for the galvos staying cold.
+
+Both channels read the *same* sign, so this is not per-channel amplifier
+offset: code 4068 simply sits a few codes below the true zero crossing. 40 mV
+is inside the 46 mV to which the straight-line fit above is known at all, so
+there is nothing here to correct — and nothing that would be worth the risk of
+re-deriving the constants against live drivers.
+
+Two cross-checks came out of the same session, both worth repeating whenever
+this is measured again:
+
+- **One leg against GND reads half the differential** (12.5 mV on B against
+  25.6 mV across the pair), exactly as the symmetric arrangement about ground
+  predicts. A GND mix-up would have shown the *same* value on both.
+- **`+` is the middle pin**, GND an outer one — confirmed again here, against
+  the earlier version of this file that had GND in the middle.
+
+Reversing the probes gives −40 mV and means nothing; the first reading of
+chain A was taken that way. Both readings were taken at the board, **ahead of
+the cables**, so neither says whether a cable swaps `+` and `−`. That is
+still unmeasured — and still harmless if it does.
+
+Note what none of this rests on: the status reply. `/galvo_get` answered
+`"SINGLE":true,"X_POS":4068,"Y_POS":4068`, but that echoes the firmware
+variable. Only the meter speaks for the DAC.
 
 **Still unverified, and the reason the 24 V-off rule stands:** the window
 between power-up and the first DAC write (ESP32-S3 boot, a few hundred ms).

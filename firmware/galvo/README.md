@@ -78,14 +78,25 @@ python <platformio>/packages/tool-esptoolpy/esptool.py \
 `platformio.ini` also hardcodes `upload_port = /dev/cu.usbmodem1101`, a macOS
 path — irrelevant when flashing with esptool directly.
 
+An app-only update needs nothing but `0x10000 firmware.bin`.
+
+**The NVS cannot be erased from here.** `erase_region` is a stub function, the
+ROM loader refuses it (`ESP32-S3 ROM does not support function erase_region`),
+and the stub is exactly what this board will not run. Since 2026-12-09 it no
+longer matters: the firmware does not restore `SINGLE` or the galvo positions
+from NVS at all.
+
 ## Talking to it
 
 Protocol and quirks are in [`SERIAL_INTERFACE.md`](SERIAL_INTERFACE.md) and, for
 what actually matters on this rig, in
 [`acquisition/galvo_scanner.md`](../../acquisition/galvo_scanner.md): the board
 reboots when the port is opened, serial is serviced once per frame so long
-commands are silently dropped, nothing persists across a reboot, **Y is the
-fast axis**, and the ±10 V output must be clamped to the ±5 V the scanner takes.
+commands are silently dropped, **Y is the
+fast axis**, and the output is **unipolar** — 8.1 V falling to 0 V as the code
+rises, not ±10 V. Scan ranges survive a reboot in NVS; `SINGLE` and the
+single-point positions deliberately do not, and every DAC word is clamped to
+0…+5 V by `galvoSafeCode()`.
 
 `python tools/galvo_selftest.py --port COM7` in [`../tools/`](../tools/) walks
 the chain from the outside in.
