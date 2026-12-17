@@ -43,8 +43,8 @@ from ._galvo import (DAC_CODE_MAX, DAC_CODE_MIN, DAC_FULL_CODE,
                      GALVO_MAX_JUMP_CODES, GALVO_MAX_SLEW_CODES_PER_MS,
                      OPTICS_CLEAR_DEG_MECH, SHEET_MM_PER_DEG_MECH,
                      GalvoNotAvailable, GalvoScanner, code_to_mm,
-                     length_to_width, min_dwell_us, mm_to_code,
-                     sheet_geometry, sweep_hz)
+                     SHEET_SHAPES, length_to_width, mm_to_code,
+                     sheet_geometry, sheet_max_hz, sheet_uniform_fraction)
 from ._hardware import ESP32Controller, ESP32NotAvailable
 from ._reconstruction import reconstruct_volume
 
@@ -301,6 +301,33 @@ class LSFTControlWidget(QWidget):
             "holds still and sets where the sheet sits.")
         form.addRow("Direction:", self.combo_sheet_axis)
 
+        self.combo_sheet_shape = QComboBox()
+        self.combo_sheet_shape.addItem(
+            "Rounded triangle (recommended)", SHEET_SHAPES["rounded"])
+        self.combo_sheet_shape.addItem(
+            "Triangle - most even", SHEET_SHAPES["triangle"])
+        self.combo_sheet_shape.addItem(
+            "Sine - gentlest, ends brighter", SHEET_SHAPES["sine"])
+        self.combo_sheet_shape.setToolTip(
+            "How the mirror moves. Triangle: constant speed, so the sheet is "
+            "evenly lit, but it reverses sharply. Sine: smoothest for the "
+            "scanner, but the beam lingers at the ends, which come out "
+            "brighter. Rounded triangle: constant speed over most of the "
+            "length, smooth reversals.")
+        form.addRow("Sweep shape:", self.combo_sheet_shape)
+
+        self.spin_sheet_hz = QDoubleSpinBox()
+        self.spin_sheet_hz.setRange(1.0, 5000.0)
+        self.spin_sheet_hz.setDecimals(0)
+        self.spin_sheet_hz.setSingleStep(50)
+        self.spin_sheet_hz.setSuffix(" Hz")
+        self.spin_sheet_hz.setValue(200)
+        self.spin_sheet_hz.setToolTip(
+            "Sweeps per second. Aim for several sweeps per camera exposure. "
+            "Capped by the scanner speed limit (about 1 V/ms): the longer the "
+            "sheet and the rounder the shape, the lower the cap.")
+        form.addRow("Sweep rate:", self.spin_sheet_hz)
+
         max_mm = code_to_mm(DAC_FULL_CODE, "X")  # +5 V, the window's edge
         self.spin_sheet_len = QDoubleSpinBox()
         self.spin_sheet_len.setRange(0.0, 2 * max_mm)
@@ -394,26 +421,6 @@ class LSFTControlWidget(QWidget):
             lambda on: self.btn_sheet_adv.setText(
                 "Hide advanced" if on else "Show advanced"))
 
-        # Step and dwell together set how fast the mirror moves. Both are
-        # bounded by the speed limits in _galvo.py: the step never exceeds
-        # GALVO_MAX_JUMP_CODES, and the dwell's minimum follows the step so
-        # the sweep never exceeds GALVO_MAX_SLEW_CODES_PER_MS.
-        self.spin_sheet_step = QSpinBox()
-        self.spin_sheet_step.setRange(1, GALVO_MAX_JUMP_CODES)
-        self.spin_sheet_step.setValue(8)
-        self.spin_sheet_step.setToolTip(
-            f"DAC codes per point, at most {GALVO_MAX_JUMP_CODES} "
-            f"(about {GALVO_MAX_JUMP_CODES * abs(DAC_V_PER_CODE) * 1000:.0f} mV).")
-        adv_form.addRow("Sweep step (codes):", self.spin_sheet_step)
-        self.spin_sheet_dwell = QSpinBox()
-        self.spin_sheet_dwell.setRange(min_dwell_us(8), 10000)
-        self.spin_sheet_dwell.setValue(200)
-        self.spin_sheet_dwell.setSuffix(" us")
-        self.spin_sheet_dwell.setToolTip(
-            "Time per point. Its minimum follows the step, so the mirror "
-            "never moves faster than about "
-            f"{GALVO_MAX_SLEW_CODES_PER_MS * abs(DAC_V_PER_CODE):.1f} V/ms.")
-        adv_form.addRow("Dwell per point:", self.spin_sheet_dwell)
         self.lbl_sheet_codes = QLabel()
         self.lbl_sheet_codes.setWordWrap(True)
         adv_form.addRow("Sent to board:", self.lbl_sheet_codes)
@@ -436,10 +443,10 @@ class LSFTControlWidget(QWidget):
         adv_form.addRow(b_park)
 
         for w in (self.spin_sheet_len, self.spin_sheet_off,
-                  self.spin_sheet_aim, self.spin_sheet_step,
-                  self.spin_sheet_dwell):
+                  self.spin_sheet_aim, self.spin_sheet_hz):
             w.valueChanged.connect(self._update_sheet_view)
-        self.combo_sheet_axis.currentIndexChanged.connect(self._update_sheet_view)
+        for w in (self.combo_sheet_axis, self.combo_sheet_shape):
+            w.currentIndexChanged.connect(self._update_sheet_view)
         self._set_sheet_state("rest")
         self._update_sheet_view()
         return grp
@@ -545,16 +552,14 @@ class LSFTControlWidget(QWidget):
         return dict(
             center=mm_to_code(self.spin_sheet_off.value(), axis),
             width=length_to_width(self.spin_sheet_len.value(), axis),
-            step=self.spin_sheet_step.value(),
-            dwell_us=self.spin_sheet_dwell.value(),
+            hz=self.spin_sheet_hz.value(),
+            rounding=self.combo_sheet_shape.currentData(),
             park=mm_to_code(self.spin_sheet_aim.value(), other),
             axis=axis,
         )
 
     def _update_sheet_view(self, *_):
         """Refresh the readouts; mark settings changed while running."""
-        step = self.spin_sheet_step.value()
-        self.spin_sheet_dwell.setMinimum(min_dwell_us(step))
         kw = self._sheet_kwargs()
         axis = kw["axis"]
         g = sheet_geometry(kw["center"], kw["width"], axis)
@@ -567,12 +572,28 @@ class LSFTControlWidget(QWidget):
         elif not g["clear"]:
             text += ("<br><font color='#d08000'>longer than the optics pass "
                      "without loss - the sheet's ends are dimmed</font>")
+        fmax = sheet_max_hz(kw["width"], kw["rounding"])
+        hz = min(kw["hz"], fmax) if kw["width"] > 0 else 0.0
+        even = sheet_uniform_fraction(kw["rounding"])
+        text += f"<br>runs at <b>{hz:.0f} Hz</b>"
+        if kw["hz"] > fmax and kw["width"] > 0:
+            text += (f" <font color='#d08000'>(capped: {fmax:.0f} Hz is the "
+                     f"most for this length and shape)</font>")
+        else:
+            text += f" (up to {fmax:.0f} Hz possible)"
+        if even >= 0.995:
+            text += "; evenly lit over the whole length"
+        elif even <= 0.005:
+            text += "; brightness rises towards the ends"
+        else:
+            text += (f"; evenly lit over the central "
+                     f"{even * self.spin_sheet_len.value():.1f} mm "
+                     f"({even * 100:.0f} %)")
         self.lbl_sheet_geom.setText(text)
-        hz = sweep_hz(kw["width"], step, self.spin_sheet_dwell.value())
         self.lbl_sheet_codes.setText(
-            f"{axis}: centre {kw['center']}, width {kw['width']} codes; "
-            f"other axis held at {kw['park']}. "
-            f"At most {hz:.0f} Hz (firmware time per point comes on top).")
+            f"/sheet_act {axis}: centre {kw['center']}, width {kw['width']} "
+            f"codes, {hz:.0f} Hz, round {kw['rounding']:.1f}; other axis "
+            f"held at {kw['park']}.")
         if self._sheet_running:
             self.btn_sheet_on.setText("Apply changes")
 
@@ -737,6 +758,10 @@ class LSFTControlWidget(QWidget):
         self.galvo.set_sheet(**self._sheet_kwargs())
         if self.galvo.light_sheet_on():
             self._set_sheet_state("running")
+            if self.galvo.sheet_hz is not None:
+                self.lbl_sheet_state.setText(
+                    self.lbl_sheet_state.text()
+                    + f", {float(self.galvo.sheet_hz):.0f} Hz")
         else:
             show_info("Galvo did not acknowledge - is it still scanning a "
                       "long frame? Try again.")

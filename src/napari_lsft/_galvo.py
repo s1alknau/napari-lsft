@@ -21,10 +21,10 @@ the hard way:
   is busy drawing -- it is then silently truncated and never answered. So every
   command here is short, and the configuration is split across several of them
   (``/galvo_act`` merges whatever fields are present).
-* **Nothing persists.** The firmware calls ``Preferences`` without ever
-  initialising NVS, so settings are lost on reboot -- which, given the point
-  above, means on every connect. :meth:`configure_sheet` is therefore called
-  from :meth:`connect`.
+* **The sheet is sent whole when it starts.** :meth:`light_sheet_on` sends
+  one ``/sheet_act`` with axis, centre, width, frequency and shape; the
+  firmware computes the waveform from its clock. Nothing of it is stored on
+  the board, so a reboot always comes up at rest.
 
 Axis roles are inverted from what the names suggest: the firmware's own comment
 reads *"BEWARE: Y is pixelclock"*. **Y is the fast axis** and X indexes lines,
@@ -43,6 +43,7 @@ reports a different mapping.
 from __future__ import annotations
 
 import json
+import math
 import time
 from typing import Any, Dict, Optional
 
@@ -241,6 +242,132 @@ GALVO_MAX_JUMP_CODES = 32
 GALVO_MAX_SLEW_CODES_PER_MS = 250
 
 
+#: Sheet waveform shapes, as the fraction of each period spent turning round
+#: (the firmware's ROUND): 0 is a triangle -- constant speed, so even
+#: illumination, but sharp reversals; 1 is a sine -- gentlest on the scanner,
+#: but the beam lingers at the ends, so they come out brighter; in between,
+#: a triangle with rounded reversals, even over its straight part.
+SHEET_SHAPES = {"triangle": 0.0, "rounded": 0.3, "sine": 1.0}
+
+
+def sheet_peak_slope(rounding: float) -> float:
+    """Peak speed of the sheet waveform, in half-widths per period
+    (4 for a triangle, 2*pi for a sine). Mirror of the firmware's
+    sheetPeakSlope()."""
+    r = min(1.0, max(0.0, float(rounding)))
+    return 2.0 / (0.5 - 0.5 * r * (1.0 - 2.0 / math.pi))
+
+
+def sheet_max_hz(width: int, rounding: float) -> float:
+    """Highest sweep frequency the slew limit allows for this width and
+    shape. The firmware lowers any faster request to this."""
+    if int(width) <= 0:
+        return 0.0
+    return (GALVO_MAX_SLEW_CODES_PER_MS * 1000.0
+            / (sheet_peak_slope(rounding) * int(width) / 2))
+
+
+def sheet_uniform_fraction(rounding: float) -> float:
+    """Fraction of the sheet's length swept at constant speed -- i.e. evenly
+    lit. 1 for a triangle, 0 for a sine."""
+    r = min(1.0, max(0.0, float(rounding)))
+    return sheet_peak_slope(r) * (0.5 - 0.5 * r) / 2
+
+
+# --------------------------------------------------------------------------
+# Scan geometry: volts -> mirror angle -> sheet position in the sample
+# --------------------------------------------------------------------------
+# Mirror angle per volt. The 40K-HT driver ships scaled to +/-20 deg optical
+# at +/-5 V, i.e. +/-10 deg mechanical: 2 deg mechanical per volt. NOMINAL --
+# the seller's figure, not measured on this rig; the driver's gain trimmer
+# changes it. Measure it (spot travel on a screen at a known distance) and
+# replace this number if the sheet length matters.
+SCANNER_DEG_MECH_PER_VOLT = 2.0
+
+#: Sheet travel in the sample per degree of *mechanical* mirror rotation,
+#: from the Stand 6 raytrace (LSFT_inventor/optik/ERGEBNIS.md): AC127-025-A
+#: focus lens, 25 mm * tan(2 deg). X (DAC A, galvo 1, lower mirror) moves the
+#: sheet in Y, Y (DAC B, galvo 2, upper mirror) moves it in Z.
+SHEET_MM_PER_DEG_MECH = {"X": 0.87, "Y": 0.86}
+
+#: Mechanical half-angle up to which the beam clears the focus lens without
+#: loss (same raytrace): galvo 1 to +/-3 deg (81 % at 4, 50 % at 5), galvo 2 to
+#: +/-4 deg. Beyond it the sheet edge is clipped, not the scanner harmed.
+OPTICS_CLEAR_DEG_MECH = {"X": 3.0, "Y": 4.0}
+
+
+def mm_per_volt(axis: str) -> float:
+    """Sheet travel in the sample per volt on ``axis`` (nominal)."""
+    axis = "X" if str(axis).upper().startswith("X") else "Y"
+    return SCANNER_DEG_MECH_PER_VOLT * SHEET_MM_PER_DEG_MECH[axis]
+
+
+def mm_to_code(mm: float, axis: str) -> int:
+    """DAC code that puts the sheet ``mm`` from rest (nominal scaling)."""
+    return volts_to_code(mm / mm_per_volt(axis))
+
+
+def code_to_mm(code: int, axis: str) -> float:
+    """Sheet offset from rest for a DAC code (nominal scaling)."""
+    return code_to_volts(code) * mm_per_volt(axis)
+
+
+def length_to_width(length_mm: float, axis: str) -> int:
+    """Sweep width in DAC codes for a sheet ``length_mm`` long."""
+    return int(round(abs(length_mm) / mm_per_volt(axis) / abs(DAC_V_PER_CODE)))
+
+
+def sheet_geometry(center: int, width: int, axis: str = "Y") -> Dict[str, float]:
+    """What a sweep means at the mirror and in the sample.
+
+    Returns the half-amplitude in volts and in degrees (mechanical and
+    optical), the sheet's full length and the centre's offset from rest in
+    mm, and whether the edges stay inside the optics' loss-free range. Based
+    on SCANNER_DEG_MECH_PER_VOLT (nominal) and the raytrace -- a readout, not
+    a measurement.
+    """
+    axis = "X" if str(axis).upper().startswith("X") else "Y"
+    half_v = abs(DAC_V_PER_CODE) * int(width) / 2
+    centre_v = code_to_volts(int(center))
+    half_deg = half_v * SCANNER_DEG_MECH_PER_VOLT
+    centre_deg = centre_v * SCANNER_DEG_MECH_PER_VOLT
+    mm_per_deg = SHEET_MM_PER_DEG_MECH[axis]
+    edge_deg = abs(centre_deg) + half_deg
+    return {
+        "half_volts": half_v,
+        "half_deg_mech": half_deg,
+        "half_deg_opt": 2 * half_deg,
+        "length_mm": 2 * half_deg * mm_per_deg,
+        "centre_mm": centre_deg * mm_per_deg,
+        "edge_deg_mech": edge_deg,
+        "clear": edge_deg <= OPTICS_CLEAR_DEG_MECH[axis],
+    }
+
+
+# --------------------------------------------------------------------------
+# Speed limits
+# --------------------------------------------------------------------------
+# The voltage window above keeps every code legal; it says nothing about how
+# fast the codes change. A full-width sweep with a big step and no dwell is a
+# near-square wave at full deflection in the kHz range -- every value inside
+# 0..5 V, the coil and driver overheating. So the sweep is held to:
+#
+# * at most GALVO_MAX_JUMP_CODES per point (~0.13 V), and
+# * at most GALVO_MAX_SLEW_CODES_PER_MS (~1 V/ms): 0..5 V takes at least
+#   5 ms, so a full +/-5 V sweep tops out at a ~50 Hz triangle and a 1 V
+#   sweep at ~500 Hz.
+#
+# The firmware enforces the same two numbers on every DAC word (SPIRenderer.h);
+# the plugin applies them too, so its settings say what really happens and an
+# older firmware is protected as well. Both are in codes, so they halved when
+# the DAC went to gain 2x (4 mV a code). Conservative for a 40 Kpps scanner
+# (small-step response <= 0.5 ms; the datasheet gives no large-signal
+# bandwidth): raise both together, here and in the firmware, only against a
+# temperature run -- drivers 1 A mean, galvos 45 degC.
+GALVO_MAX_JUMP_CODES = 32
+GALVO_MAX_SLEW_CODES_PER_MS = 250
+
+
 def min_dwell_us(step: int) -> int:
     """Shortest dwell per point that keeps a sweep of ``step`` codes within
     the slew limit."""
@@ -325,9 +452,11 @@ class GalvoScanner:
         self._serial = None
         self._qid = 0
         self._sheet: Dict[str, Any] = dict(
-            center=DAC_SAFE_CENTER, width=DAC_SAFE_WIDTH, step=8, dwell_us=200,
-            park=DAC_ZERO_CODE, snake=True, axis="Y",
+            center=DAC_SAFE_CENTER, width=DAC_SAFE_WIDTH, hz=100.0,
+            rounding=SHEET_SHAPES["rounded"], park=DAC_ZERO_CODE, axis="Y",
         )
+        #: Frequency the firmware actually runs, from its last reply.
+        self.sheet_hz: Optional[float] = None
 
     # ------------------------------------------------------------------ #
     # Connection
@@ -466,78 +595,45 @@ class GalvoScanner:
     # ------------------------------------------------------------------ #
     # Light sheet
     # ------------------------------------------------------------------ #
-    def configure_sheet(
-        self,
-        center: int = DAC_CENTER,
-        width: int = DAC_MAX_WIDTH,
-        step: int = 8,
-        dwell_us: int = 10,
-        park: int = DAC_ZERO_CODE,
-        snake: bool = True,
-        axis: str = "Y",
-    ) -> bool:
-        """Set up the 1D sweep. Returns True if every step was acknowledged.
-
-        ``center`` and ``width`` describe the sweep in DAC counts; ``park`` is
-        where the *other* axis is held. Sent as four short commands, the parked
-        axis first: collapsing it makes the frame short, so every command after
-        it is answered quickly.
-
-        ``step`` is capped at :data:`GALVO_MAX_JUMP_CODES` and ``dwell_us``
-        raised to :func:`min_dwell_us` -- the sweep never runs faster than the
-        scanner is allowed to, whatever is asked for.
-
-        ``axis`` selects which DAC output sweeps -- ``"Y"`` (DAC B) or ``"X"``
-        (DAC A). Y is the firmware's fast axis and the natural choice, but a rig
-        with a single scanner has only one output wired, and it may well be the
-        other one. Nothing in the firmware tells you which; sweeping each in
-        turn does.
-        """
-        axis = "X" if str(axis).upper().startswith("X") else "Y"
-        self._sheet = dict(center=center, width=width, step=step,
-                           dwell_us=dwell_us, park=park, snake=snake, axis=axis)
-
-        fast, slow = (axis, "Y" if axis == "X" else "X")
-        half = max(1, int(width) // 2)
-        lo = self._clamp(int(center) - half)
-        hi = self._clamp(int(center) + half)
-        park = self._clamp(park)
-        # Speed limits (see GALVO_MAX_JUMP_CODES): smaller steps, longer dwell.
-        step = min(max(1, int(step)), GALVO_MAX_JUMP_CODES)
-        dwell_us = max(int(dwell_us), min_dwell_us(step))
-
-        steps = [
-            {"task": "/galvo_act", f"{slow}_MIN": park, f"{slow}_MAX": park},
-            {"task": "/galvo_act", f"STEP_{slow}": 1,
-             f"STEP_{fast}": max(1, int(step))},
-            {"task": "/galvo_act", f"{fast}_MIN": lo, f"{fast}_MAX": hi},
-            {"task": "/galvo_act", "tPixelDwelltime": dwell_us,
-             "SNAKE": bool(snake)},
-        ]
-        ok = True
-        for payload in steps:
-            reply = self.command(payload)
-            ok = ok and bool(reply) and reply.get("status") == "success"
-        return ok
-
     def set_sheet(self, **sheet) -> None:
-        """Store sweep settings (as for :meth:`configure_sheet`) without
-        sending them; :meth:`light_sheet_on` applies them."""
+        """Store the sweep: ``center``, ``width`` (DAC codes), ``hz``,
+        ``rounding`` (0 triangle .. 1 sine, see :data:`SHEET_SHAPES`),
+        ``park`` (code for the other axis) and ``axis`` (``"X"`` = DAC A,
+        ``"Y"`` = DAC B). Nothing is sent; :meth:`light_sheet_on` sends it."""
+        unknown = set(sheet) - set(self._sheet)
+        if unknown:
+            raise TypeError(f"unknown sheet settings: {sorted(unknown)}")
         self._sheet.update(sheet)
 
     def light_sheet_on(self, **_ignored) -> bool:
-        """Start sweeping.
+        """Start (or change) the sweep stored by :meth:`set_sheet`.
+
+        One ``/sheet_act`` command; the firmware computes the waveform from
+        its clock. The sweep is clamped to the +/-5 V window here, and the
+        frequency to :func:`sheet_max_hz` -- the firmware does both again.
+        The frequency actually run is left in :attr:`sheet_hz`.
 
         Accepts and ignores the ``frequency`` / ``amplitude`` keywords of
         :meth:`ESP32Controller.light_sheet_on`, so this object can stand in for
-        the controller during acquisition. Those describe the ESP32's own DAC
-        waveform and have no equivalent here -- the sweep geometry comes from
-        :meth:`configure_sheet` instead.
+        the controller during acquisition.
         """
-        if not self.configure_sheet(**self._sheet):
-            return False
-        reply = self.command({"task": "/galvo_act", "SINGLE": False})
-        return bool(reply) and reply.get("status") == "success"
+        s = self._sheet
+        axis = "X" if str(s["axis"]).upper().startswith("X") else "Y"
+        half = max(0, int(s["width"]) // 2)
+        centre = self._clamp(int(s["center"]))
+        # Keep the whole sweep inside the window: shrink it if it would spill.
+        half = min(half, centre - self._code_lo, self._code_hi - centre)
+        width = 2 * half
+        rounding = min(1.0, max(0.0, float(s["rounding"])))
+        hz = max(0.0, min(float(s["hz"]), sheet_max_hz(width, rounding)))
+        reply = self.command({
+            "task": "/sheet_act", "AXIS": axis, "CENTRE": centre,
+            "WIDTH": width, "HZ": round(hz, 2), "ROUND": round(rounding, 3),
+            "OTHER": self._clamp(int(s["park"])),
+        })
+        ok = bool(reply) and reply.get("status") == "success"
+        self.sheet_hz = reply.get("HZ") if ok else None
+        return ok
 
     def light_sheet_off(self) -> bool:
         """Stop sweeping and park both mirrors at rest (0 V)."""

@@ -122,6 +122,39 @@ static inline int galvoSafeCode(int code)
 #define GALVO_MAX_JUMP_CODES 32          // ~0.13 V
 #define GALVO_MAX_SLEW_CODES_PER_MS 250  // ~1 V/ms
 
+// ---------------------------------------------------------------------------
+// Light-sheet sweep (/sheet_act). One axis sweeps, the other holds still. The
+// waveform is computed from the clock, not stepped point by point, so the
+// frequency is exact and independent of how fast the loop runs (~25 us a
+// point at the 2 MHz SPI clock).
+//
+// Shape is one parameter, ROUND, the fraction of each period spent turning
+// round, with a cosine velocity profile in the turns and constant velocity
+// between them:
+//   ROUND 0   -> triangle: uniform illumination, sharp reversals
+//   ROUND 1   -> sine: gentlest on the scanner, ends of the sheet brighter
+//   between   -> rounded triangle: uniform over the straight part
+// Peak slope, in units of the half-width per period:
+//   V = 2 / (0.5 - (ROUND/2) * (1 - 2/pi))      (4 for a triangle, 2*pi for a sine)
+// so the slew limit caps the frequency at
+//   f_max = GALVO_MAX_SLEW_CODES_PER_MS * 1000 / (V * WIDTH / 2)
+// and /sheet_act lowers a faster request to f_max rather than let sendCodes()
+// distort the waveform. Mirror of napari_lsft/_galvo.py (sheet_peak_slope).
+// ---------------------------------------------------------------------------
+static inline float sheetPeakSlope(float round)
+{
+  if (round < 0.0f) round = 0.0f;
+  if (round > 1.0f) round = 1.0f;
+  const float k = 1.0f - 2.0f / 3.14159265f;
+  return 2.0f / (0.5f - 0.5f * round * k);
+}
+
+static inline float sheetMaxHz(int width, float round)
+{
+  if (width <= 0) return 0.0f;
+  return GALVO_MAX_SLEW_CODES_PER_MS * 1000.0f / (sheetPeakSlope(round) * width * 0.5f);
+}
+
 typedef struct spi_device_t *spi_device_handle_t; ///< Handle for a device on a SPI bus
 
 class SPIRenderer
@@ -156,6 +189,16 @@ private:
   bool ENABLE_TRIG_LINE = true;
   bool ENABLE_TRIG_PIXEL = true;
   
+  // Light-sheet sweep state (setSheet / sweepFor)
+  int sheetAxis = 1;
+  int sheetCentre = GALVO_CODE_ZERO_V;
+  int sheetWidth = 0;
+  float sheetHz = 0.0f;
+  float sheetRound = 0.0f;
+  int sheetOther = GALVO_CODE_ZERO_V;
+  int64_t sheetT0 = 0;
+  float sheetPhase = 0.25f;
+
   // Point cloud mode
   std::vector<uint16_t> pointCloudX;
   std::vector<uint16_t> pointCloudY;
@@ -170,6 +213,13 @@ public:
                      int stepx, int stepy, int tPixelDwelltime, int nFramesI, bool snake = false, bool sim = false,
                      bool enableTrigFrame = true, bool enableTrigLine = true, bool enableTrigPixel = true);
   void setSinglePosition(int xpos, int ypos);  // Set galvos to a stationary position
+
+  // Light sheet: sweep one axis (axis 0 = X, 1 = Y) about centre with the
+  // given full width in codes, frequency and shape; the other axis holds
+  // `other`. sweepFor() runs the waveform for about budgetUs and returns, so
+  // the main loop can read serial in between.
+  void setSheet(int axis, int centre, int width, float hz, float round, int other);
+  void sweepFor(uint32_t budgetUs);
   
   // Point cloud methods
   void clearPointCloud();

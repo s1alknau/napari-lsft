@@ -397,6 +397,32 @@ So a light sheet is set up by **raising `STEP`**, not by shortening the dwell.
 Two dozen stops across the sweep are plenty — the mirror's inertia smooths
 what is left of the staircase.
 
+### Light-sheet sweep (`/sheet_act`) — 2026-12-17, not yet run on the rig
+
+The raster scan above sets its rate through point count and dwell, and it
+sweeps as a sawtooth: every line restarts at one end. For the light sheet the
+firmware now has its own mode. One `/sheet_act` command gives axis, centre,
+width, **frequency in Hz** and **shape**. The waveform is computed from the
+clock, so the frequency is exact whatever a point costs (~25 µs at the 2 MHz
+SPI clock). Every word still goes through `sendCodes()` (±5 V window, speed
+limit).
+
+Shape is `ROUND`, the fraction of each period spent turning round:
+
+| `ROUND` | Shape | Illumination | On the scanner | Max rate at 1.7 mm (±0.5 V) |
+|---|---|---|---|---|
+| 0 | triangle | even over the whole length | sharp reversals | 512 Hz |
+| 0.3 | rounded triangle (default) | even over the central 79 % | smooth reversals | 456 Hz |
+| 1 | sine | ends brighter | gentlest | 326 Hz |
+
+The maximum is the speed limit (≈1 V/ms): `f_max = 250 codes/ms ÷ (V × width/2)`
+with V = 4 for a triangle and 2π for a sine. A faster request is lowered to
+it, and the reply says what runs. Raising the limit is a separate step, each
+one checked against galvo temperature.
+
+Any `SINGLE` command ends the sweep; it is never stored, so a reboot comes up
+at rest. `napari_lsft` drives it in mm (sheet length, shift, position) and Hz.
+
 ### The sweep is one-sided
 
 0 V is the mirror's mechanical centre, and this board cannot go below it: at

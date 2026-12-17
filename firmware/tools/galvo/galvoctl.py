@@ -10,7 +10,7 @@ them correctly was not.
     python galvoctl.py hold 0v              # park at 0 V and stay there
     python galvoctl.py steps                # staircase, paced for a meter
     python galvoctl.py toggle --volts 0.5   # audible, tangible
-    python galvoctl.py sweep --volts 1 --hz 150
+    python galvoctl.py sweep --volts 0.5 --hz 200 --shape rounded
     python galvoctl.py calibrate            # measure the code->volts line
     python galvoctl.py fit 1024:6.11 2048:4.00 3071:2.01
 
@@ -25,7 +25,7 @@ import time
 
 try:
     from napari_lsft._galvo import (DAC_FULL_CODE, DAC_MAX, DAC_NEG_FULL_CODE,
-                                    DAC_ZERO_CODE,
+                                    DAC_ZERO_CODE, SHEET_SHAPES,
                                     GalvoNotAvailable, GalvoScanner,
                                     code_to_volts, volts_to_code)
 except ImportError:  # pragma: no cover - checkout layout hint
@@ -139,27 +139,22 @@ def cmd_toggle(g, args):
 
 
 def cmd_sweep(g, args):
-    """Continuous sweep from 0 V to --volts at roughly --hz.
+    """Continuous light-sheet sweep, +/- --volts about rest, at --hz.
 
     Below about 10 Hz this is nearly silent and wants watching rather than
     listening. Above 100 Hz it hums. A steady tone whose pitch ignores --hz
-    is not the scan at all -- that is the servo oscillating.
+    is not the scan at all -- that is the servo oscillating. --shape is
+    triangle, rounded or sine; the firmware lowers --hz to what the speed
+    limit allows for that amplitude and shape, and says so.
     """
-    hi = volts_to_code(args.volts)
-    width = DAC_ZERO_CODE - hi
-    centre = (DAC_ZERO_CODE + hi) // 2
-    points = max(2, width // args.step + 1)
-    dwell = max(1, int(1e6 / (args.hz * points)))
-
-    print(f"\n{describe(DAC_ZERO_CODE)} .. {describe(hi)} on {args.axis}")
-    print(f"{points} points, {dwell} us dwell -> about "
-          f"{1e6 / (points * dwell):.0f} Hz\n")
-    ok = g.configure_sheet(center=centre, width=width, step=args.step,
-                           dwell_us=dwell, park=DAC_ZERO_CODE, axis=args.axis)
-    st = g.status()
-    print(f"  {args.axis}: {st.get(f'{args.axis}_MIN')} .. "
-          f"{st.get(f'{args.axis}_MAX')}{'' if ok else '   PARTIAL FAILURE'}")
-    g.light_sheet_on()
+    width = volts_to_code(-args.volts) - volts_to_code(args.volts)
+    g.set_sheet(center=DAC_ZERO_CODE, width=width, hz=args.hz,
+                rounding=SHEET_SHAPES[args.shape], park=DAC_ZERO_CODE,
+                axis=args.axis)
+    ok = g.light_sheet_on()
+    print(f"\n+/-{args.volts:.2f} V about rest on {args.axis}, {args.shape}, "
+          f"asked {args.hz:.0f} Hz -> runs at {g.sheet_hz} Hz"
+          f"{'' if ok else '   NOT ACKNOWLEDGED'}\n")
     try:
         for left in range(int(args.seconds), 0, -5):
             print(f"   running, {left:3d} s left", flush=True)
@@ -257,9 +252,11 @@ def main(argv=None):
     q.add_argument("--hold", type=float, default=2.0)
 
     q = sub.add_parser("sweep", help="continuous sweep")
-    q.add_argument("--volts", type=float, default=1.0)
-    q.add_argument("--hz", type=float, default=150.0)
-    q.add_argument("--step", type=int, default=8)
+    q.add_argument("--volts", type=float, default=0.5,
+                   help="half-amplitude, volts about rest (default 0.5)")
+    q.add_argument("--hz", type=float, default=200.0)
+    q.add_argument("--shape", choices=("triangle", "rounded", "sine"),
+                   default="rounded")
     q.add_argument("--seconds", type=float, default=15.0)
 
     q = sub.add_parser("calibrate", help="walk codes to measure the line")
