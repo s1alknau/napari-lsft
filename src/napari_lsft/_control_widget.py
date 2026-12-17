@@ -16,8 +16,9 @@ from typing import Optional
 
 import numpy as np
 from napari.utils.notifications import show_info
-from qtpy.QtCore import Qt, QThread, Signal
+from qtpy.QtCore import QEvent, QObject, Qt, QThread, Signal
 from qtpy.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -69,6 +70,32 @@ def _led_style(colour: str, on: bool) -> str:
         return (f"background-color: {colour}; border-radius: 8px; "
                 f"border: 1px solid {colour};")
     return f"background-color: {_LED_OFF}; border-radius: 8px; border: 1px solid #555;"
+
+
+class _WheelGuard(QObject):
+    """Let the mouse wheel scroll the panel instead of changing a field.
+
+    The panel lives in a scroll area full of spin boxes and drop-downs. Qt
+    hands the wheel to whatever field is under the cursor, so scrolling past
+    one quietly changes it -- an angle start of -1, a sheet length, a laser
+    power. A field now takes the wheel only once it has been clicked into
+    (has focus); otherwise the event goes on to the scroll area.
+    """
+
+    def eventFilter(self, obj, event):  # noqa: N802 - Qt API
+        if event.type() == QEvent.Wheel and not obj.hasFocus():
+            event.ignore()
+            return True
+        return False
+
+
+def _guard_wheel(root: QWidget) -> None:
+    """Apply :class:`_WheelGuard` to every spin box and drop-down under root."""
+    guard = _WheelGuard(root)
+    root._wheel_guard = guard  # keep it alive with the panel
+    for w in root.findChildren(QAbstractSpinBox) + root.findChildren(QComboBox):
+        w.setFocusPolicy(Qt.StrongFocus)
+        w.installEventFilter(guard)
 
 
 # --------------------------------------------------------------------------- #
@@ -154,6 +181,7 @@ class LSFTControlWidget(QWidget):
         layout.addStretch()
         self._set_hw_enabled(False)
         self.grp_sheet.setEnabled(False)
+        _guard_wheel(content)
 
     # ---- Controller boards ----
     def _boards_group(self):
