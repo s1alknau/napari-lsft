@@ -29,7 +29,8 @@ try:
 except ImportError:  # pragma: no cover - dependency hint
     sys.exit("pyserial fehlt.  pip install pyserial")
 
-#: Opening the port resets the S3 (native USB-CDC treats DTR/RTS as a reset).
+#: Only spent if the board does not answer: the port is opened with DTR/RTS held
+#: low, so it should not reset (the S3 resets when RTS is set while DTR is clear).
 BOOT_DELAY = 2.0
 
 
@@ -38,9 +39,16 @@ class TestFirmware:
 
     def __init__(self, port: str, baudrate: int = 115200, quiet: bool = False):
         self.quiet = quiet
-        self._serial = serial.Serial(port, baudrate, timeout=0.3)
-        time.sleep(BOOT_DELAY)
+        self._serial = serial.Serial()
+        self._serial.port, self._serial.baudrate = port, baudrate
+        self._serial.timeout = 0.3
+        self._serial.dtr = False
+        self._serial.rts = False
+        self._serial.open()
         self._serial.reset_input_buffer()
+        if not self.send("status"):           # still booting: wait once, ask again
+            time.sleep(BOOT_DELAY)
+            self._serial.reset_input_buffer()
 
     def send(self, line: str, settle: float = 0.15) -> list[str]:
         """Send one command and return whatever the board printed back."""

@@ -146,10 +146,6 @@ SPIRenderer::SPIRenderer(int xmin, int xmax, int ymin, int ymax, int xoffset, in
   ENABLE_TRIG_LINE = enableTrigLine;
   ENABLE_TRIG_PIXEL = enableTrigPixel;
 
-  printf("Setting up renderer with parameters: X[%d,%d] Y[%d,%d] OFF[%d,%d] STEP[%d,%d] dwell:%d frames:%d SNAKE:%d SIM:%d TRIG[F:%d L:%d P:%d]\n",
-         xmin, xmax, ymin, ymax, xoffset, yoffset, stepx, stepy, tPixelDwelltime, nFrames, snake, sim,
-         enableTrigFrame, enableTrigLine, enableTrigPixel);
-
   // Set up the laser pin
   gpio_set_direction((gpio_num_t)PIN_NUM_LASER, GPIO_MODE_OUTPUT);
   // Set up trigger pins
@@ -211,10 +207,16 @@ SPIRenderer::SPIRenderer(int xmin, int xmax, int ymin, int ymax, int xoffset, in
   // you can do:
   gpio_set_level((gpio_num_t)PIN_NUM_CS, 0);
 
-  printf("SPI Bus init ret = %s\n", esp_err_to_name(ret));
 
   // First DAC words after power-up: both scanners to 0 V.
   setSinglePosition(GALVO_CODE_ZERO_V, GALVO_CODE_ZERO_V);
+
+  // Logging only after the park: with no host attached the USB-Serial/JTAG
+  // console can hold a printf for a while, and nothing may delay the 0 V.
+  printf("SPI Bus init ret = %s\n", esp_err_to_name(ret));
+  printf("Setting up renderer with parameters: X[%d,%d] Y[%d,%d] OFF[%d,%d] STEP[%d,%d] dwell:%d frames:%d SNAKE:%d SIM:%d TRIG[F:%d L:%d P:%d]\n",
+         xmin, xmax, ymin, ymax, xoffset, yoffset, stepx, stepy, tPixelDwelltime, nFrames, snake, sim,
+         enableTrigFrame, enableTrigLine, enableTrigPixel);
 }
 
 void SPIRenderer::setParameters(int xmin, int xmax, int ymin, int ymax, int xoffset, int yoffset,

@@ -10,9 +10,12 @@ rather than the ``/dac_act`` of :meth:`ESP32Controller.light_sheet_on`. See
 Three properties of that firmware shape this client, and all three were found
 the hard way:
 
-* **Opening the port reboots it.** pyserial asserts DTR/RTS on open and the
-  S3's USB-Serial/JTAG treats that as a reset, so the first command has to wait
-  out the boot or it is lost.
+* **Opening the port used to reboot it.** pyserial asserts DTR/RTS on open
+  (and Windows drops them on close); the S3's USB-Serial/JTAG reads the moment
+  RTS is set while DTR is clear as a reset. :func:`open_without_reset` now
+  opens with both lines held low from the start, so neither opening nor
+  closing should reset the board. :meth:`GalvoScanner.connect` still falls
+  back to waiting out a boot if the first query goes unanswered.
 * **Serial is serviced once per rendered frame.** Replies take up to a whole
   frame, and a long command overruns the USB-CDC receive buffer while the board
   is busy drawing -- it is then silently truncated and never answered. So every
@@ -119,6 +122,25 @@ DAC_SAFE_WIDTH = DAC_ZERO_CODE - volts_to_code(1.0)
 DAC_SAFE_CENTER = DAC_ZERO_CODE - DAC_SAFE_WIDTH // 2
 
 
+def open_without_reset(port: str, baudrate: int = 115200, timeout: float = 0.3):
+    """Open ``port`` with DTR and RTS held low, so the ESP32-S3 does not reset.
+
+    The S3's USB-Serial/JTAG resets the chip when RTS is asserted while DTR is
+    clear. pyserial's default open asserts both, one after the other, and
+    closing drops them again -- each passes through that state. Fixing both
+    lines low *before* the port opens means they never change, on open or on
+    close. Flashing still needs the reset; esptool does its own.
+    """
+    import serial  # lazy: optional dependency
+
+    ser = serial.Serial()
+    ser.port, ser.baudrate, ser.timeout = port, baudrate, timeout
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
+    return ser
+
+
 class GalvoNotAvailable(RuntimeError):
     """Raised when pyserial is missing or the board could not be reached."""
 
@@ -138,7 +160,9 @@ class GalvoScanner:
         Seconds to wait for a reply. Generous by default because the firmware
         only reads serial between frames.
     boot_delay : float
-        Seconds to wait after opening the port, while the board reboots.
+        Seconds to wait if the board does not answer at once -- it has just
+        been plugged in or powered, or the port was opened elsewhere with the
+        reset lines toggled. Not spent on a normal connect any more.
     """
 
     def __init__(
@@ -171,23 +195,32 @@ class GalvoScanner:
     # Connection
     # ------------------------------------------------------------------ #
     def connect(self, configure: bool = True):
-        """Open the port, wait out the reboot, and apply the sweep settings."""
+        """Open the port without resetting the board and apply the sweep settings.
+
+        The port is opened with DTR/RTS held low (:func:`open_without_reset`),
+        so the board keeps running and the first query is answered at once. If
+        it is not -- the board is still booting -- wait ``boot_delay`` once and
+        ask again.
+        """
         try:
-            import serial  # lazy: optional dependency
+            import serial  # noqa: F401  lazy: optional dependency
         except ImportError as e:
             raise GalvoNotAvailable(
                 "pyserial is not installed. Run `pip install pyserial` in the "
                 "environment that runs napari."
             ) from e
         try:
-            self._serial = serial.Serial(self.port, self.baudrate, timeout=0.3)
+            self._serial = open_without_reset(self.port, self.baudrate, timeout=0.3)
         except Exception as e:  # pragma: no cover - hardware dependent
             raise GalvoNotAvailable(f"Could not open {self.port}: {e}") from e
 
-        time.sleep(self.boot_delay)
         self._serial.reset_input_buffer()
-
-        state = self.command({"task": "/state_get"}) or {}
+        state = self.command({"task": "/state_get"}, wait=1.5)
+        if not state:
+            time.sleep(self.boot_delay)
+            self._serial.reset_input_buffer()
+            state = self.command({"task": "/state_get"})
+        state = state or {}
         name = state.get("identifier_name")
         if name != "UC2_GalvoScanner":
             self.close()

@@ -305,6 +305,13 @@ the S3's USB-Serial/JTAG treats that as a reset. Wait ~2 s after opening before
 the first command, or it lands in the bootloader and is lost. (Explicitly
 toggling the lines is worse — the port re-enumerates and the read throws.)
 
+*Update 2026-12-17:* the way round it is to never change the lines at all:
+set `dtr = rts = False` on an unopened `serial.Serial()` and only then call
+`open()` — pyserial writes them disabled into the DCB, so open and close pass
+no reset state. `napari_lsft._galvo.open_without_reset()` does this and only
+waits out a boot if the first query goes unanswered. Not yet confirmed on the
+rig; see `firmware/PINOUT.md`, *Reset-free port and boot park*.
+
 **2. Serial is serviced once per frame, and long commands do not survive.**
 `processSerial()` is called from the render loop, so the reply latency is a
 whole frame — 2.6 s at the default 2048×2048/step-8 raster. Meanwhile the

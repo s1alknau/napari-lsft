@@ -205,10 +205,12 @@ coil. Movement was never the test; staying cold is.
    port no longer parks the mirrors at 4 V. The `galvoctl.py` hold is a
    convenience for commanding positions, not a safety measure, and never was.
 3. **If a script is going to run, open its serial port now** — before the
-   24 V, not after. Opening COM7 resets the S3, and the MCP4822 sits in
-   shutdown through that boot; with the drivers unpowered this costs
-   nothing, with them live it is the one window nobody has measured.
-   Keep the port open until the 24 V are off again.
+   24 V, not after. Any program that toggles DTR/RTS resets the S3 when it
+   opens or closes COM7 (serial monitors, ImSwitch, esptool, older copies of
+   these tools). `napari_lsft` and `tools/galvo/*.py` hold both lines low
+   since 2026-12-17 and should not reset it at all — but that is not yet
+   measured (see *Reset-free port and boot park* below), so the rule stands
+   until it is. Keep the port open until the 24 V are off again.
 4. Signal plugs on, then 24 V, hand on the switch, 15 s.
 5. Mirror settles to centre, one click, then silence. Anything continuous is
    the servo oscillating — switch off.
@@ -450,6 +452,48 @@ switch or a relay enabled by the firmware, not a shared supply.
 
 As before: the status reply echoes the firmware *variable*, not the DAC.
 Confirm with a meter at the signal header right after a reset.
+
+### Reset-free port and boot park — 2026-12-17, not yet measured
+
+Two software changes aimed at the switch-on problem. Neither replaces the
+24 V-off rule until the measurements below have been made.
+
+**1. Opening the port no longer resets the S3 (host side).** The
+USB-Serial/JTAG resets the chip when RTS is set while DTR is clear. pyserial's
+default open asserts both lines one after the other, and Windows drops them
+again on close — each passes through that state. `open_without_reset()` in
+`napari_lsft/_galvo.py` (and the same three lines in `selftest.py` and
+`testfw.py`) sets `dtr = rts = False` *before* `open()`, so pyserial writes
+them disabled into the DCB and they never change. `connect()` asks for
+`/state_get` at once and waits out a boot only if that goes unanswered.
+Expected side effects: settings survive a reconnect, and two `galvoctl.py`
+calls back to back work. esptool still resets for flashing, by its own means.
+
+**2. The firmware parks the DAC before anything else (board side).**
+`app_main()` now builds the `SPIRenderer` first — its constructor ends with
+both axes at code 4068 — and only then starts `Serial`, reads NVS and applies
+the stored scan parameters. The two `printf`s in the constructor moved behind
+the park: with no host attached the USB console can hold a `printf`. What
+remains on a cold start is the ROM and bootloader, before any code runs.
+
+**What only hardware can close:** that last window on a cold 12 V start. If
+the MCP4822 really comes up in shutdown and the inverted stage turns that into
+~8 V, no code reaches it in time; the cure is a supply switch or relay for the
+drivers that the firmware enables after the park.
+
+**To measure** (24 V off throughout, scope on `+`/`−` of `GALVO SIG`, the
+middle pin is `+`; repeat on both headers):
+
+| # | Action | Expected | If not |
+|---|---|---|---|
+| a | `galvoctl.py status`, twice in a row | both answer at once, no boot banner, trace flat | the client still resets the board — compare with b |
+| b | open/close COM7 in a terminal that toggles DTR/RTS | reset visible on the console; trace flat | the soft reset disturbs the DAC — rule 3 is essential |
+| c | 12 V off, 1 s, 12 V on, trigger on the rising 12 V | step to ≈0 V within the boot; note height and length of any pulse first | pulse towards 8 V → drivers on a separate, firmware-enabled supply |
+| d | `{"SINGLE": false}` scan, then close the port with the client | scan keeps running after close | the close still resets the board |
+
+If a, b and d are flat and c shows no pulse beyond the noise, steps 3 and the
+"24 V off first" order can be relaxed to "12 V before 24 V". Record the
+readings here with the date, as for the 0 V measurement above.
 
 ### The serial port disappears when the board is handled
 
