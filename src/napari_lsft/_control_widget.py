@@ -403,6 +403,17 @@ class LSFTControlWidget(QWidget):
             f"to about {self._clear_mm('X'):.1f} mm (horizontal) / "
             f"{self._clear_mm('Y'):.1f} mm (vertical).")
         form.addRow("Sheet length:", self.spin_sheet_len)
+        # The two limits on length, for the chosen direction: what the optics
+        # pass without loss, and what the driver's +/-5 V can reach at all.
+        self.lbl_sheet_limits = QLabel()
+        self.lbl_sheet_limits.setWordWrap(True)
+        self.lbl_sheet_limits.setToolTip(
+            "Loss-free: the focus lens (12.7 mm, f 25 mm) passes the beam "
+            "without clipping up to +/-3 deg (horizontal) / +/-4 deg "
+            "(vertical) of mirror rotation (Stand 6 raytrace). Maximum: the "
+            "driver's +/-5 V input at its factory scaling, +/-20 deg optical. "
+            "Both nominal, not measured here.")
+        form.addRow("", self.lbl_sheet_limits)
 
         self.spin_sheet_off = QDoubleSpinBox()
         self.spin_sheet_off.setRange(-max_mm, max_mm)
@@ -622,8 +633,15 @@ class LSFTControlWidget(QWidget):
 
     def _update_sheet_view(self, *_):
         """Refresh the readouts; mark settings changed while running."""
+        axis = self._sheet_axis()
+        clear_mm = self._clear_mm(axis)
+        max_mm = 2 * code_to_mm(DAC_FULL_CODE, axis)
+        self.spin_sheet_len.setMaximum(max_mm)
+        self.lbl_sheet_limits.setText(
+            f"<small>no loss at the lens up to <b>{clear_mm:.1f} mm</b> "
+            f"(optics) &middot; longest possible <b>{max_mm:.1f} mm</b> "
+            f"(driver &plusmn;5 V)</small>")
         kw = self._sheet_kwargs()
-        axis = kw["axis"]
         g = sheet_geometry(kw["center"], kw["width"], axis)
         text = (f"= &plusmn;{g['half_deg_mech']:.1f}&deg; mirror rotation "
                 f"(&plusmn;{g['half_volts']:.2f} V)")
