@@ -52,12 +52,19 @@ wiring — it cannot be the scan engine.
 
 Written down because each of these produced a confident wrong answer.
 
-**Code 2048 is not the middle.** This board's output is unipolar: 0 V sits at
-code **4068**, full deflection at **1571**, and voltage *falls* as the code
-rises. Parking at 2048 puts 4 V on a scanner rated ±5 V — 80 % deflection,
-held continuously. That is what ran the coil and the amplifier hot. The
-measured line is in `napari_lsft/_galvo.py`; re-measure with `calibrate` and
-`fit` if the board is ever swapped.
+**Code 2048 was not the middle.** With the DAC at gain 1x — the firmware's
+setting until 2026-12 — the output was unipolar: 0 V at code **4068**, full
+deflection at **1571**, voltage *falling* as the code rises. Parking at 2048
+put 4 V on a scanner rated ±5 V — 80 % deflection, held continuously. That is
+what ran the coil and the amplifier hot.
+
+Since 2026-12 the firmware runs the DAC at gain 2x and the output is bipolar:
+**+5 V at 786, 0 V at 2034, −5 V at 3282** — predicted from the gain-1x line
+and the schematic, until `calibrate` and `fit` confirm it (PINOUT.md,
+"Bipolar output"). The firmware reports its mapping in `/galvo_get`, and
+`napari_lsft`, `galvoctl.py` and `selftest.py` refuse a board that reports a
+different one. `testfw.py` drives the separate `galvo_test` firmware, which
+still assumes its own model — do not use it on a connected driver.
 
 **Measure differentially.** `+` against `−` at the driver's signal input,
 never one leg against ground. The legs sit symmetrically about ground, so a

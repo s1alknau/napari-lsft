@@ -38,8 +38,10 @@ from qtpy.QtWidgets import (
 
 from ._acquire import acquire_stack
 from ._camera import make_frame_source
-from ._galvo import (DAC_FULL_CODE, DAC_MAX_WIDTH, DAC_SAFE_CENTER,
-                     DAC_SAFE_WIDTH, DAC_ZERO_CODE, GALVO_MAX_JUMP_CODES,
+from ._galvo import (DAC_CODE_MAX, DAC_CODE_MIN, DAC_FULL_CODE,
+                     DAC_MAX_WIDTH, DAC_NEG_FULL_CODE, DAC_SAFE_CENTER,
+                     DAC_SAFE_WIDTH, DAC_V_PER_CODE, DAC_ZERO_CODE,
+                     GALVO_MAX_JUMP_CODES,
                      GALVO_MAX_SLEW_CODES_PER_MS, GalvoNotAvailable,
                      min_dwell_us, sweep_hz,
                      GalvoScanner, code_to_volts)
@@ -278,25 +280,27 @@ class LSFTControlWidget(QWidget):
         # they described the ESP32's own DAC waveform, and the sheet is now
         # formed by the UC2 galvo board instead.
         #
-        # The defaults come from the measured transfer function in _galvo.py,
-        # not from mid-scale: this board's output is unipolar, 0 V sits at code
-        # DAC_ZERO_CODE near the top of the range, and voltage falls as the
-        # code rises. Codes are limited to the half that the scanner can
-        # actually follow.
+        # The defaults come from the transfer function in _galvo.py: the
+        # output is bipolar, 0 V (rest) sits at DAC_ZERO_CODE, and voltage
+        # falls as the code rises. Codes are limited to the +/-5 V window the
+        # driver accepts.
+        span = (f"{DAC_FULL_CODE} = {code_to_volts(DAC_FULL_CODE):+.1f} V, "
+                f"{DAC_ZERO_CODE} = 0 V (mirror at rest), "
+                f"{DAC_NEG_FULL_CODE} = "
+                f"{code_to_volts(DAC_NEG_FULL_CODE):+.1f} V")
         self.spin_sheet_center = QSpinBox()
-        self.spin_sheet_center.setRange(DAC_FULL_CODE, DAC_ZERO_CODE)
+        self.spin_sheet_center.setRange(DAC_CODE_MIN, DAC_CODE_MAX)
         self.spin_sheet_center.setValue(DAC_SAFE_CENTER)
-        self.spin_sheet_center.setToolTip(
-            f"{DAC_FULL_CODE} = {code_to_volts(DAC_FULL_CODE):+.1f} V (full "
-            f"deflection), {DAC_ZERO_CODE} = 0 V (mirror at rest)")
+        self.spin_sheet_center.setToolTip(span)
         form.addRow(
-            f"Sheet centre ({DAC_FULL_CODE}-{DAC_ZERO_CODE}):",
+            f"Sheet centre ({DAC_CODE_MIN}-{DAC_CODE_MAX}):",
             self.spin_sheet_center)
         self.spin_sheet_width = QSpinBox()
         self.spin_sheet_width.setRange(0, DAC_MAX_WIDTH)
         self.spin_sheet_width.setValue(DAC_SAFE_WIDTH)
         self.spin_sheet_width.setToolTip(
-            "Starts at about 1 V, a fifth of full deflection. Widen it "
+            "Starts at 1 V (+/-0.5 V about rest), a tenth of the full "
+            "+/-5 V span. Widen it "
             "deliberately and watch the temperature -- full deflection "
             "is maximum coil current, held continuously.")
         form.addRow("Sheet width:", self.spin_sheet_width)
@@ -309,17 +313,17 @@ class LSFTControlWidget(QWidget):
         self.spin_sheet_step.setValue(8)
         self.spin_sheet_step.setToolTip(
             f"DAC codes per point, at most {GALVO_MAX_JUMP_CODES} "
-            f"(about {GALVO_MAX_JUMP_CODES * 2} mV).")
+            f"(about {GALVO_MAX_JUMP_CODES * abs(DAC_V_PER_CODE) * 1000:.0f} mV).")
         form.addRow("Sweep step:", self.spin_sheet_step)
         self.spin_sheet_dwell = QSpinBox()
-        # 200 us with the default 1 V width is at most a 40 Hz triangle -- plenty
+        # 200 us with the default 1 V width is at most an 80 Hz triangle -- plenty
         # for a sheet, and gentle on the galvo.
         self.spin_sheet_dwell.setRange(min_dwell_us(8), 10000)
         self.spin_sheet_dwell.setValue(200)
         self.spin_sheet_dwell.setToolTip(
             "Time per point. Its minimum follows the step, so the mirror "
             f"never moves faster than about "
-            f"{GALVO_MAX_SLEW_CODES_PER_MS * 2 / 1000:.0f} V/ms.")
+            f"{GALVO_MAX_SLEW_CODES_PER_MS * abs(DAC_V_PER_CODE):.1f} V/ms.")
         form.addRow("Dwell (us):", self.spin_sheet_dwell)
         self.lbl_sweep_hz = QLabel("")
         form.addRow("Sweep rate:", self.lbl_sweep_hz)
@@ -332,7 +336,7 @@ class LSFTControlWidget(QWidget):
         # the sheet. So the parked position is a real control now, not a
         # placeholder for an output nothing is wired to.
         self.spin_sheet_park = QSpinBox()
-        self.spin_sheet_park.setRange(DAC_FULL_CODE, DAC_ZERO_CODE)
+        self.spin_sheet_park.setRange(DAC_CODE_MIN, DAC_CODE_MAX)
         self.spin_sheet_park.setValue(DAC_ZERO_CODE)
         self.spin_sheet_park.setToolTip(
             "Where the axis that is not sweeping is held -- this is what "
@@ -359,22 +363,23 @@ class LSFTControlWidget(QWidget):
         # Hold both mirrors at fixed codes, no scan engine involved. Two
         # jobs: aligning the beam by hand, and the measurement that produced
         # the transfer function in _galvo.py -- step a code with a meter
-        # across one driver's signal input and watch it walk from 0 V at
-        # DAC_ZERO_CODE to +5 V at DAC_FULL_CODE.
+        # across one driver's signal input and watch it walk from +5 V at
+        # DAC_FULL_CODE through 0 V at DAC_ZERO_CODE to -5 V at
+        # DAC_NEG_FULL_CODE.
         #
         # Setting the two axes to *different* codes is also how you find out
         # which physical scanner hangs on which output.
-        tip = (f"{DAC_ZERO_CODE} = 0 V, mirror at rest. {DAC_FULL_CODE} = "
-               f"{code_to_volts(DAC_FULL_CODE):+.0f} V, full deflection -- "
-               f"maximum coil current, do not leave it there.")
+        tip = (f"{DAC_ZERO_CODE} = 0 V, mirror at rest. {DAC_FULL_CODE} and "
+               f"{DAC_NEG_FULL_CODE} = +/-5 V, full deflection -- maximum "
+               f"coil current, do not leave it there.")
         self.spin_hold_x = QSpinBox()
-        self.spin_hold_x.setRange(DAC_FULL_CODE, DAC_ZERO_CODE)
+        self.spin_hold_x.setRange(DAC_CODE_MIN, DAC_CODE_MAX)
         self.spin_hold_x.setValue(DAC_ZERO_CODE)
         self.spin_hold_x.setSingleStep(100)
         self.spin_hold_x.setToolTip(tip)
         form.addRow("Hold X (DAC A):", self.spin_hold_x)
         self.spin_hold_y = QSpinBox()
-        self.spin_hold_y.setRange(DAC_FULL_CODE, DAC_ZERO_CODE)
+        self.spin_hold_y.setRange(DAC_CODE_MIN, DAC_CODE_MAX)
         self.spin_hold_y.setValue(DAC_ZERO_CODE)
         self.spin_hold_y.setSingleStep(100)
         self.spin_hold_y.setToolTip(tip)

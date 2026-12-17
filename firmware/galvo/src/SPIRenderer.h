@@ -63,22 +63,39 @@ static const char *TAG = "Renderer";
 // ---------------------------------------------------------------------------
 // Galvo safety limits -- the one place the firmware knows what the scanner
 // may receive. Mirror of napari_lsft/_galvo.py; re-measure both if the board
-// is swapped (tools/galvo_test.py).
+// is swapped (tools/galvo/galvoctl.py fit).
 //
-// This board's output is unipolar and inverted:  V = 8.147 V - 2.0027 mV * code
-//   code 4068 -> 0 V   (rest, no holding current)
-//   code 1571 -> +5 V  (the scanner's full rated input)
-//   code    0 -> +8.1 V (beyond the scanner's input -- never allowed)
-// Every DAC word goes through galvoSafeCode(), so no command, offset, scan
-// range or point cloud can put more than 5 V on a scanner.
+// The output stage (upstream KICAD/, LM324) is a difference amplifier of
+// about 4 between a 2.048 V reference (ADR5040) and the DAC:
+//     V = 4 * (2.048 V - V_dac)
+// The MCP4822 runs at gain 2x (GA bit 0), so V_dac spans 0..4.096 V and the
+// output is BIPOLAR, ~+8.15 V .. -8.25 V:
+//     V = 8.147 V - 4.0054 mV * code        (PREDICTED from the gain-1x fit,
+//                                            not yet measured -- PINOUT.md)
+//   code  786 -> +5 V   (the driver's rated input: +/-5 V, 40K-HT)
+//   code 2034 ->  0 V   (rest, no holding current)
+//   code 3282 -> -5 V
+//   codes outside 786..3282 exceed the driver's input -- never written.
+// Until 2026-12 the DAC ran at gain 1x (0b0011/0b1011): unipolar, 0 V at
+// code 4068, +5 V at 1571. Codes from that era must not reach this firmware:
+// 4068 would now be -8.1 V. Commands outside the window are therefore
+// rejected (main.cpp), and galvoSafeCode() clamps every word as the last line.
 // ---------------------------------------------------------------------------
-#define GALVO_CODE_ZERO_V 4068
-#define GALVO_CODE_FULL_V 1571
+#define GALVO_DAC_CMD_A 0b0001  // channel A, gain 2x, active
+#define GALVO_DAC_CMD_B 0b1001  // channel B, gain 2x, active
+#define GALVO_CODE_ZERO_V 2034
+#define GALVO_CODE_POS_5V 786
+#define GALVO_CODE_NEG_5V 3282
+
+static inline bool galvoCodeInWindow(int code)
+{
+  return code >= GALVO_CODE_POS_5V && code <= GALVO_CODE_NEG_5V;
+}
 
 static inline int galvoSafeCode(int code)
 {
-  if (code < GALVO_CODE_FULL_V) return GALVO_CODE_FULL_V;
-  if (code > 4095) return 4095;
+  if (code < GALVO_CODE_POS_5V) return GALVO_CODE_POS_5V;
+  if (code > GALVO_CODE_NEG_5V) return GALVO_CODE_NEG_5V;
   return code;
 }
 
@@ -86,20 +103,22 @@ static inline int galvoSafeCode(int code)
 // Speed limits. The voltage limit above stops a scanner being driven past its
 // rated input; it does nothing about *how fast* the input changes. A wide
 // sweep with a big step and no dwell is a near-square wave at full deflection
-// in the kHz range -- every value legal, the coil and driver overheating.
+// -- every value legal, the coil and driver overheating.
 // So every DAC word also goes through SPIRenderer::sendCodes(), which never
 //   * moves either axis by more than GALVO_MAX_JUMP_CODES in one write
 //     (larger moves -- line flyback, frame wrap, a new hold position, a point
 //     cloud -- are ramped through intermediate codes), nor
 //   * moves faster than GALVO_MAX_SLEW_CODES_PER_MS.
-// 500 codes/ms is ~1 V/ms: the full 0..5 V travel takes at least 5 ms, so a
-// full-width sweep tops out at a ~100 Hz triangle, a 1 V sweep at ~500 Hz.
-// Provisional values, chosen conservatively without the scanner's datasheet:
-// raise them only against its large-signal bandwidth and RMS current rating.
+// At 4 mV per code: 32 codes = 0.13 V, 250 codes/ms = 1 V/ms. A 0..5 V move
+// takes at least 5 ms, the full +/-5 V at least 10 ms. With the factory
+// scaling (+/-5 V = +/-20 deg optical) 1 V/ms is ~4 deg/ms -- conservative
+// for a 40 Kpps scanner (small-step response <= 0.5 ms); the datasheet gives
+// no large-signal bandwidth. Raise only against a temperature run
+// (drivers: 1 A mean; galvos: 45 degC).
 // Mirror of napari_lsft/_galvo.py (GALVO_MAX_JUMP_CODES, ...).
 // ---------------------------------------------------------------------------
-#define GALVO_MAX_JUMP_CODES 64          // ~0.13 V, 2.6 % of full deflection
-#define GALVO_MAX_SLEW_CODES_PER_MS 500  // ~1 V/ms
+#define GALVO_MAX_JUMP_CODES 32          // ~0.13 V
+#define GALVO_MAX_SLEW_CODES_PER_MS 250  // ~1 V/ms
 
 typedef struct spi_device_t *spi_device_handle_t; ///< Handle for a device on a SPI bus
 

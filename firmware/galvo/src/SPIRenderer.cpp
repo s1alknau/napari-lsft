@@ -120,7 +120,7 @@ void trigger_camera(int tPixelDwelltime, int triggerPin = PIN_NUM_TRIG_PIXEL)
 
 ////////////////////////////////////////////////////////////////
 // The only two functions that write the DAC. See the speed limits in
-// SPIRenderer.h: sendCodes() clamps to 0..5 V and ramps any move that is too
+// SPIRenderer.h: sendCodes() clamps to +/-5 V and ramps any move that is too
 // big or too fast; latchCodes() is the raw SPI write underneath it.
 ////////////////////////////////////////////////////////////////
 void SPIRenderer::latchCodes(int x, int y)
@@ -128,13 +128,13 @@ void SPIRenderer::latchCodes(int x, int y)
   spi_transaction_t t1 = {};
   t1.length = 16;
   t1.flags = SPI_TRANS_USE_TXDATA;
-  t1.tx_data[0] = (0b00110000 | ((x >> 8) & 0x0F));
+  t1.tx_data[0] = (uint8_t)((GALVO_DAC_CMD_A << 4) | ((x >> 8) & 0x0F));
   t1.tx_data[1] = (x & 0xFF);
 
   spi_transaction_t t2 = {};
   t2.length = 16;
   t2.flags = SPI_TRANS_USE_TXDATA;
-  t2.tx_data[0] = (0b10110000 | ((y >> 8) & 0x0F));
+  t2.tx_data[0] = (uint8_t)((GALVO_DAC_CMD_B << 4) | ((y >> 8) & 0x0F));
   t2.tx_data[1] = (y & 0xFF);
 
   GPIO.out_w1tc = (1U << PIN_NUM_LDAC);  // hold LDAC low
@@ -763,7 +763,7 @@ void SPIRenderer::start()
 ////////////////////////////////////////////////////////////////
 void SPIRenderer::setSinglePosition(int xpos, int ypos)
 {
-  // Clamp to what the scanner may receive (0..5 V), so the log shows the
+  // Clamp to what the scanner may receive (+/-5 V), so the log shows the
   // value actually written.
   xpos = galvoSafeCode(xpos);
   ypos = galvoSafeCode(ypos);

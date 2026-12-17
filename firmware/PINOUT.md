@@ -107,8 +107,10 @@ Getting `+` and `−` the wrong way round is **harmless**: the mirror deflects
 to the other side of centre, same current, same limits. Confusing either leg
 with GND is not.
 
-**The signal output is unipolar, not ±10 V.** Measured at the driver's input,
-five codes across the range fit a straight line to within 46 mV:
+**At DAC gain 1x the signal output is unipolar, not ±10 V** — the firmware's
+setting until 2026-12; see *Bipolar output* below for gain 2x. Measured at the
+driver's input, five codes across the range fit a straight line to within
+46 mV:
 
     V = 8.147 V − 2.0027 mV × code
 
@@ -118,6 +120,64 @@ voltage *falls* as the code rises. Code 2048 — the obvious "middle" — puts
 against its stop and cooked the driver for weeks. The constants live in
 `napari_lsft/_galvo.py`; re-measure with `tools/galvo_test.py` if the board is
 ever swapped.
+
+### Bipolar output (DAC gain 2×) — 2026-12-17, predicted, not measured
+
+The output stage in the upstream schematic (`openUC2-LaserScanner/KICAD`) is
+a difference amplifier of about 4 (LM324, 20 kΩ / 10 kΩ) between a
+**2.048 V reference (ADR5040)** and the DAC:
+
+    V = 4 × (2.048 V − V_dac)
+
+At gain 1x the MCP4822 spans only 0…2.048 V, never passes the reference, and
+the output can only be positive — the unipolar line above, whose intercept
+8.147 V is 4 × 2.037 V. At **gain 2x** (GA bit 0, command nibbles `0x1` /
+`0x9` instead of `0x3` / `0xB`) the DAC spans 0…4.096 V, the reference sits
+mid-range, and the same stage swings both ways:
+
+    V = 8.147 V − 4.0054 mV × code        (predicted: same intercept, twice the slope)
+
+| Code | Predicted |
+|---|---|
+| 786 | +5 V |
+| 2034 | 0 V — rest |
+| 3282 | −5 V |
+| 0 / 4095 | +8.15 V / −8.25 V — beyond the driver, never written |
+
+Each leg then swings ±4.1 V against GND at most, well inside the LM324's
+range on the board's ±12 V. "Code 2048 is mid-scale" — the model that cooked
+the first driver — becomes nearly true, which suggests gain 2x is what the
+board was designed for.
+
+Branch `feat/bipolar-galvo` switches the firmware, `napari_lsft` and the tools
+to it together:
+
+- **Window.** The firmware writes only codes 786…3282 (`galvoSafeCode()`), and
+  `/galvo_act` *refuses* — not clamps — any position or scan limit outside
+  them. A client still sending the gain-1x 0 V code 4068 gets an error, not
+  −5 V.
+- **Handshake.** `/galvo_get` reports `DAC_ZERO`, `DAC_POS_5V`, `DAC_NEG_5V`.
+  `napari_lsft`, `galvoctl.py` and `selftest.py` refuse a board that reports a
+  different mapping — so neither old firmware with the new plugin, nor the
+  reverse, can send a single position.
+- **Stored scan window.** One saved by a gain-1x firmware is outside the window
+  and is dropped back onto 0 V at boot.
+- **Speed limit** in codes halves (32 codes, 250 codes/ms), so it stays at
+  ≈0.13 V a step and ≈1 V/ms.
+
+**Measure before using it with the drivers powered**, in this order:
+
+| # | Setup | Action | Expected |
+|---|---|---|---|
+| 1 | 24 V **off**, signal plugs **pulled** from the drivers, meter on `+`/`−` of `J1006` | flash `feat/bipolar-galvo`, power the board | ≈0 V on both headers after boot |
+| 2 | same | `galvoctl.py status` | reports `DAC_ZERO 2034`, `DAC_POS_5V 786`, `DAC_NEG_5V 3282` |
+| 3 | same | `galvoctl.py --axis X calibrate`, read each step; same with `--axis Y` | five readings from ≈+4 V to ≈−4 V, falling |
+| 4 | — | `galvoctl.py fit <code:volts …>` | residual < 0.1 V; 0 V within ±10 codes of 2034, ±5 V within ±15 codes of 786 / 3282 |
+| 5 | if 4 differs | put the fitted line into `_galvo.py` (`DAC_V_*`) and the three codes into `SPIRenderer.h`, rebuild, repeat 1–4 | — |
+| 6 | plugs on, 24 V on (switch-on sequence above) | hold ±0.5 V, then a ±0.5 V sweep | mirror swings both sides of rest; galvos cold after a minute |
+
+If step 1 shows anything but ≈0 V, or step 3 does not cross zero, go back to
+the `fix/no-reset-on-open` firmware (gain 1x) — the prediction is wrong.
 
 **Which header is which DAC — settled 2026-11-04.** Driving one DAC alone at
 2 V with the other at 0 V, both chains wired, the pairing is unambiguous:
@@ -169,6 +229,23 @@ the first red driver.
 
 **`GALVO PWR` on the UC2 board is out of the picture.** It supplies ±12 V at
 2 A and must never feed these.
+
+### Specifications (seller's page, 40K-HT, read 2026-12-17)
+
+| | |
+|---|---|
+| Driver supply | ±24 V DC |
+| Analogue input | **±5 V** (±10 V a factory option), differential, 200 kΩ ±1 % |
+| Scan angle | ±30° optical max, **±20° as shipped** |
+| Small-step response | ≤ 0.5 ms; "40 Kpps" |
+| Operating current | **1 A mean**, 2.5 A peak |
+| Coil | 3.8 Ω ±10 %, 180 µH; coil temperature ≤ 95 °C |
+| Position signal | 0.33 V/° |
+| Operating temperature | 0…45 °C |
+
+With ±5 V = ±20° optical, 1 V is about 4° optical — the optics pass ±4°
+(CAD `LIESMICH.md`, Stand 6), i.e. about ±1 V. The 700 mA in section 7 comes
+from an earlier manual; it is the stricter figure and stays the limit.
 
 ### Signal
 
@@ -639,7 +716,7 @@ signal input (`+` against `−`), not at the coil.
 |---|---|
 | Coil current | 700 mA average max (manual) |
 | Galvo temperature | switch off above 45 °C (manual) |
-| Scanner signal input | ±5 V differential, 200 kΩ — enforced in software by `SCANNER_INPUT_V` |
-| Scan speed | at most 64 codes (≈0.13 V) per DAC write and 500 codes/ms (≈1 V/ms): full 0…5 V travel ≥ 5 ms, a full-width sweep ≤ ≈100 Hz. Enforced on every DAC word by the firmware (`sendCodes()`, `SPIRenderer.h`) and mirrored in `_galvo.py`. Provisional — set without the scanner's datasheet; raise only against its large-signal bandwidth and RMS current. |
+| Scanner signal input | ±5 V differential, 200 kΩ (40K-HT) — enforced in software by `SCANNER_INPUT_V` and the firmware's code window |
+| Scan speed | at most ≈0.13 V per DAC write and ≈1 V/ms (gain 2x: 32 codes, 250 codes/ms): 0…5 V takes ≥ 5 ms, a full ±5 V sweep ≤ ≈50 Hz. Enforced on every DAC word by the firmware (`sendCodes()`, `SPIRenderer.h`) and mirrored in `_galvo.py`. Conservative for a 40 Kpps scanner; the datasheet gives no large-signal bandwidth — raise only against a temperature run. |
 | Driver supply | ±15 V nominal, running on ±12 V here |
 | Heatsink | the driver's black bracket must stay on — it is the TDA2030's heatsink |

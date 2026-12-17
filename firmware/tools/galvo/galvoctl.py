@@ -24,7 +24,8 @@ import sys
 import time
 
 try:
-    from napari_lsft._galvo import (DAC_FULL_CODE, DAC_MAX, DAC_ZERO_CODE,
+    from napari_lsft._galvo import (DAC_FULL_CODE, DAC_MAX, DAC_NEG_FULL_CODE,
+                                    DAC_ZERO_CODE,
                                     GalvoNotAvailable, GalvoScanner,
                                     code_to_volts, volts_to_code)
 except ImportError:  # pragma: no cover - checkout layout hint
@@ -76,7 +77,8 @@ def cmd_status(g, args):
     state = g.status()
     for key in sorted(state):
         print(f"   {key:18} {state[key]}")
-    print(f"\n   0 V at code {DAC_ZERO_CODE}, +5 V at code {DAC_FULL_CODE}")
+    print(f"\n   +5 V at code {DAC_FULL_CODE}, 0 V at code {DAC_ZERO_CODE}, "
+          f"-5 V at code {DAC_NEG_FULL_CODE}")
 
 
 def cmd_hold(g, args):
@@ -169,20 +171,22 @@ def cmd_sweep(g, args):
 def cmd_calibrate(g, args):
     """Walk five codes so the real code->volts line can be measured.
 
-    Do not assume code 2048 is mid-scale. On this rig the output stage is
-    unipolar: 0 V sits near the top of the range and voltage *falls* as the
-    code rises. Believing the obvious model parked the mirror at 80 % of full
-    deflection and cooked the driver over several weeks.
+    Do not assume any model -- measure. Voltage *falls* as the code rises.
+    At DAC gain 1x the output was unipolar with 0 V at code 4068, and
+    believing code 2048 was mid-scale parked the mirror at 80 % of full
+    deflection and cooked the driver over several weeks. The gain-2x
+    (bipolar) line in _galvo.py is predicted from that, and this is how it
+    gets confirmed.
 
     Read the differential voltage at the driver's signal input at each step,
     then feed the pairs to ``fit``.
     """
-    # Inside the firmware's safe window (DAC_FULL_CODE..DAC_ZERO_CODE): the
-    # firmware clamps anything outside it, so codes there would not be sent.
-    # A swapped board with a different line needs the firmware constants
-    # (GALVO_CODE_* in SPIRenderer.h) updated before this can measure it.
-    span = DAC_ZERO_CODE - DAC_FULL_CODE
-    codes = [DAC_ZERO_CODE - round(span * f) for f in (0.1, 0.3, 0.5, 0.7, 0.9)]
+    # Inside the firmware's +/-5 V window (DAC_FULL_CODE..DAC_NEG_FULL_CODE):
+    # the firmware refuses anything outside it. A swapped board with a
+    # different line needs the firmware constants (GALVO_CODE_* in
+    # SPIRenderer.h) updated before this can measure it.
+    span = DAC_NEG_FULL_CODE - DAC_FULL_CODE
+    codes = [DAC_FULL_CODE + round(span * f) for f in (0.1, 0.3, 0.5, 0.7, 0.9)]
     print(f"\n{len(codes)} codes of {args.hold:.0f} s on {args.axis}")
     print("measure '-' against '+' at the driver's signal input\n")
     for i, code in enumerate(codes, 1):
@@ -217,6 +221,9 @@ def cmd_fit(args):
           f"{'   <- not a straight line, re-measure' if resid > 0.25 else ''}")
     print(f"\n  0 V  at code {-intercept / slope:.0f}")
     print(f"  +5 V at code {(5 - intercept) / slope:.0f}")
+    print(f"  -5 V at code {(-5 - intercept) / slope:.0f}")
+    print("\nfor firmware/galvo/src/SPIRenderer.h: GALVO_CODE_ZERO_V, "
+          "GALVO_CODE_POS_5V, GALVO_CODE_NEG_5V = the three codes above")
     print("\nfor napari_lsft/_galvo.py:")
     print(f"  DAC_V_AT_CODE_0 = {intercept:.3f}")
     print(f"  DAC_V_PER_CODE  = {slope:.7f}")

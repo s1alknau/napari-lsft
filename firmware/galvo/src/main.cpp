@@ -37,10 +37,11 @@ uint8_t binaryBufferIndex = 0;
 SPIRenderer *renderer = nullptr;
 
 // Default parameters
-int X_MIN = 0;
-int X_MAX = 2048;
-int Y_MIN = 0;
-int Y_MAX = 2048;
+// Scan window defaults: collapsed onto 0 V. See SPIRenderer.h for the codes.
+int X_MIN = GALVO_CODE_ZERO_V;
+int X_MAX = GALVO_CODE_ZERO_V;
+int Y_MIN = GALVO_CODE_ZERO_V;
+int Y_MAX = GALVO_CODE_ZERO_V;
 int X_OFFSET = 0;  // X-axis offset
 int Y_OFFSET = 0;  // Y-axis offset
 int STEP_X = 20;   // Step size for X axis
@@ -55,15 +56,15 @@ bool ENABLE_TRIG_PIXEL = true;  // Enable pixel trigger
 
 // Single point positioning mode
 bool SINGLE = true;   // Single point mode (stationary position) -- the boot state, see loadParameters()
-// 4068, not 2048. This board's signal output is unipolar: 0 V sits at code
-// 4068 and the voltage falls as the code rises, so 2048 is +4 V -- 80 % of
-// full deflection, held continuously from the moment the board boots. The
-// mirror then stands against its stop with no host connected, which is how
-// the first driver was destroyed. A pyserial open/close that toggles DTR/RTS
+// 0 V is GALVO_CODE_ZERO_V (2034 at DAC gain 2x). Until 2026-12 the DAC ran
+// at gain 1x, the output was unipolar and 0 V sat at code 4068 -- and before
+// that was understood, code 2048 put +4 V (80 % of full deflection) on the
+// scanner from the moment the board booted. The mirror then stood against its
+// stop with no host connected, which is how the first driver was destroyed. A pyserial open/close that toggles DTR/RTS
 // resets the S3, so this default is reached after such a disconnect too, not
 // just at power-on (the napari_lsft client now holds both lines low).
-int X_POS = 4068;     // X position for single point mode (0 V)
-int Y_POS = 4068;     // Y position for single point mode (0 V)
+int X_POS = GALVO_CODE_ZERO_V;  // X position for single point mode (0 V)
+int Y_POS = GALVO_CODE_ZERO_V;  // Y position for single point mode (0 V)
 
 extern "C"
 {
@@ -102,10 +103,10 @@ void saveParameters() {
 // -------------------------------------------------------------------
 void loadParameters() {
   preferences.begin("galvo", true); // read-only mode
-  X_MIN = preferences.getInt("X_MIN", 0);
-  X_MAX = preferences.getInt("X_MAX", 2048);
-  Y_MIN = preferences.getInt("Y_MIN", 0);
-  Y_MAX = preferences.getInt("Y_MAX", 2048);
+  X_MIN = preferences.getInt("X_MIN", GALVO_CODE_ZERO_V);
+  X_MAX = preferences.getInt("X_MAX", GALVO_CODE_ZERO_V);
+  Y_MIN = preferences.getInt("Y_MIN", GALVO_CODE_ZERO_V);
+  Y_MAX = preferences.getInt("Y_MAX", GALVO_CODE_ZERO_V);
   X_OFFSET = preferences.getInt("X_OFFSET", 0);
   Y_OFFSET = preferences.getInt("Y_OFFSET", 0);
   STEP_X = preferences.getInt("STEP_X", 8);
@@ -127,6 +128,16 @@ void loadParameters() {
   SINGLE = true;
   X_POS = GALVO_CODE_ZERO_V;
   Y_POS = GALVO_CODE_ZERO_V;
+
+  // A scan window stored by an older firmware is in that firmware's codes
+  // (gain 1x: 0 V at 4068) and means something else now. Anything outside
+  // the +/-5 V window is dropped back onto 0 V rather than reinterpreted.
+  if (!galvoCodeInWindow(X_MIN) || !galvoCodeInWindow(X_MAX) ||
+      !galvoCodeInWindow(Y_MIN) || !galvoCodeInWindow(Y_MAX))
+  {
+    X_MIN = X_MAX = Y_MIN = Y_MAX = GALVO_CODE_ZERO_V;
+    X_OFFSET = Y_OFFSET = 0;
+  }
   ESP_LOGI(TAG, "Parameters loaded from preferences: X_MIN=%d X_MAX=%d Y_MIN=%d Y_MAX=%d X_OFF=%d Y_OFF=%d STEP_X=%d STEP_Y=%d tPixelDwell=%d nFrames=%d SNAKE=%d SIM=%d TRIG_F=%d TRIG_L=%d TRIG_P=%d SINGLE=%d X_POS=%d Y_POS=%d",
            X_MIN, X_MAX, Y_MIN, Y_MAX, X_OFFSET, Y_OFFSET, STEP_X, STEP_Y, tPixelDwelltime, nFrames, SNAKE, SIM, ENABLE_TRIG_FRAME, ENABLE_TRIG_LINE, ENABLE_TRIG_PIXEL, SINGLE, X_POS, Y_POS);
 }
@@ -176,11 +187,39 @@ void handleJSON(const String &jsonString) {
   // Handle /galvo_act command
   if (strcmp(task, "/galvo_act") == 0) {
     /*_
-    {"task":"/galvo_act", "qid":1, "X_MIN":0, "X_MAX":2048, "Y_MIN":0, "Y_MAX":2048, "STEP_X":10, "STEP_Y":100, "tPixelDwelltime":0, "nFrames":1, "SNAKE":true}
-    {"task":"/galvo_act", "qid":1, "X_POS":1000, "Y_POS":2048, "SINGLE":true}
+    {"task":"/galvo_act", "qid":1, "X_MIN":2034, "X_MAX":2034, "Y_MIN":1784, "Y_MAX":2284, "STEP_X":1, "STEP_Y":8, "tPixelDwelltime":200, "nFrames":1, "SNAKE":true}
+    {"task":"/galvo_act", "qid":1, "X_POS":2034, "Y_POS":2034, "SINGLE":true}
+    Codes: 786 = +5 V, 2034 = 0 V, 3282 = -5 V (SPIRenderer.h); others are refused.
     */
 
     int qid = doc["qid"] | 0;
+
+    // Refuse, rather than clamp, any position outside the +/-5 V window. A
+    // client still thinking in gain-1x codes would send 4068 for "0 V" --
+    // clamped, that would become full deflection (-5 V). Nothing is changed
+    // when a command is refused.
+    {
+      const char *keys[] = {"X_POS", "Y_POS", "X_MIN", "X_MAX", "Y_MIN", "Y_MAX"};
+      for (const char *k : keys)
+      {
+        if (doc.containsKey(k) && !galvoCodeInWindow(doc[k].as<int>()))
+        {
+          Serial.print("++\n{\"task\":\"/galvo_act\",\"status\":\"error\",\"info\":\"");
+          Serial.print(k);
+          Serial.print(" outside ");
+          Serial.print(GALVO_CODE_POS_5V);
+          Serial.print("..");
+          Serial.print(GALVO_CODE_NEG_5V);
+          Serial.print(" (+/-5 V)\"");
+          if (qid != 0) {
+            Serial.print(",\"qid\":");
+            Serial.print(qid);
+          }
+          Serial.println("}\n--");
+          return;
+        }
+      }
+    }
 
     // Check if SINGLE mode is being set
     if (doc.containsKey("SINGLE")) {
@@ -192,7 +231,7 @@ void handleJSON(const String &jsonString) {
         X_POS = doc["X_POS"] | X_POS;
         Y_POS = doc["Y_POS"] | Y_POS;
 
-        // Clamp to what the scanner may receive (0..5 V)
+        // Clamp to what the scanner may receive (+/-5 V)
         X_POS = galvoSafeCode(X_POS);
         Y_POS = galvoSafeCode(Y_POS);
 
@@ -326,6 +365,14 @@ void handleJSON(const String &jsonString) {
     Serial.print(ENABLE_TRIG_LINE ? "true" : "false");
     Serial.print(",\"ENABLE_TRIG_PIXEL\":");
     Serial.print(ENABLE_TRIG_PIXEL ? "true" : "false");
+    // The code mapping this firmware uses -- clients check it before sending
+    // any position (napari_lsft._galvo.GalvoScanner.connect).
+    Serial.print(",\"DAC_ZERO\":");
+    Serial.print(GALVO_CODE_ZERO_V);
+    Serial.print(",\"DAC_POS_5V\":");
+    Serial.print(GALVO_CODE_POS_5V);
+    Serial.print(",\"DAC_NEG_5V\":");
+    Serial.print(GALVO_CODE_NEG_5V);
     Serial.print(",\"success\":1");
     if (qid != 0) {
       Serial.print(",\"qid\":");

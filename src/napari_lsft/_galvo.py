@@ -30,11 +30,14 @@ Axis roles are inverted from what the names suggest: the firmware's own comment
 reads *"BEWARE: Y is pixelclock"*. **Y is the fast axis** and X indexes lines,
 so the sheet is swept on Y with X parked.
 
-The code-to-volts mapping was measured on this board, not assumed, and it is
-not what the obvious reading of the schematic suggests: the output is
-**unipolar**, 0 V sits at code 4068 rather than 2048, and voltage *falls* as
-the code rises. See the constants below. Believing the obvious model parked the
-mirror at 80% deflection and cooked the driver.
+The code-to-volts mapping is not what the obvious reading suggests, and
+believing the obvious model once parked the mirror at 80% deflection and
+cooked the driver. Since 2026-12 the firmware runs the DAC at gain 2x and the
+output is **bipolar**: 0 V at code 2034, +5 V at 786, -5 V at 3282, voltage
+*falling* as the code rises. That mapping is predicted from the gain-1x
+measurement and the schematic, not yet measured -- see the constants below and
+``firmware/PINOUT.md``. :meth:`GalvoScanner.connect` refuses a firmware that
+reports a different mapping.
 """
 
 from __future__ import annotations
@@ -47,39 +50,45 @@ from typing import Any, Dict, Optional
 DAC_MAX = 4095
 
 # --------------------------------------------------------------------------
-# Measured transfer function of this board
+# Transfer function of this board
 # --------------------------------------------------------------------------
-# The obvious model -- code 2048 is mid-scale, the output spans +/-10 V -- is
-# wrong for this board, and believing it cost weeks. Measured at the driver's
-# signal input, five codes across the range:
+# The output stage (upstream KICAD/, LM324) is a difference amplifier of about
+# 4 between a 2.048 V reference (ADR5040) and the DAC:
+#
+#     V = 4 * (2.048 V - V_dac)
+#
+# Measured at the driver's signal input with the DAC at gain 1x (V_dac
+# 0..2.048 V, the setting until 2026-12), five codes across the range:
 #
 #     code 1024 -> 6.11 V      code 2560 -> 3.03 V
 #     code 1536 -> 5.08 V      code 3071 -> 2.01 V
 #     code 2048 -> 4.00 V
 #
-# A straight line through those five points, worst residual 46 mV:
+# A straight line through them, worst residual 46 mV:
 #
-#     V = 8.147 V - 2.0027 mV * code
+#     V = 8.147 V - 2.0027 mV * code          (gain 1x, measured)
 #
-# Two consequences, and both matter:
+# At gain 1x the DAC never reaches the reference, so the output was unipolar:
+# 0 V at code 4068, nothing below zero, and code 2048 -- the "obvious" middle
+# -- at +4 V. Parking there held the mirror hard against its stop.
 #
-# * **The output is unipolar.** It runs from +8.15 V down to zero and never
-#   goes negative. Zero is at code 4068, near the top of the range -- not at
-#   2048, where this board puts 4 V, i.e. 80% of the scanner's full input.
-#   Parking at 2048 held the mirror hard against its stop, which is what made
-#   the coil and the amplifier run hot.
-# * **The mirror only deflects one way** from rest. That is fine for a light
-#   sheet: align the optical axis to the middle of the sweep rather than to the
-#   mirror's mechanical zero.
+# The firmware now runs the DAC at gain 2x (V_dac 0..4.096 V). The reference
+# then sits mid-range and the output is bipolar. Same intercept, twice the
+# slope:
 #
-# Re-measure with tools/galvo_test.py if the board is ever swapped.
+#     V = 8.147 V - 4.0054 mV * code          (gain 2x, PREDICTED)
+#
+# PREDICTED, not measured: re-fit with ``galvoctl.py fit`` (PINOUT.md,
+# "Bipolar output") and replace these two numbers, here and in the firmware's
+# SPIRenderer.h, before trusting them beyond the +/-5 V window.
 DAC_V_AT_CODE_0 = 8.147
-DAC_V_PER_CODE = -0.0020027
+DAC_V_PER_CODE = -0.0040054
 
-#: What the scanner will accept. The generic 20 Kpps sets take +/-5 V
-#: differential (200 kOhm in). Asking for more does not scan wider -- it
-#: demands deflection the mirror does not have and leaves the servo grinding
-#: against its end stop.
+#: What the driver accepts: the 40K-HT board's analogue input is +/-5 V
+#: differential, 200 kOhm (a +/-10 V range is a factory option; this rig has
+#: the +/-5 V one). Asking for more does not scan wider -- it demands
+#: deflection the mirror does not have and leaves the servo grinding against
+#: its end stop.
 SCANNER_INPUT_V = 5.0
 
 
@@ -97,18 +106,28 @@ def code_to_volts(code: int) -> float:
 #: only place it draws no holding current. Park here.
 DAC_ZERO_CODE = volts_to_code(0.0)
 
-#: Code at full permitted deflection. Lower than DAC_ZERO_CODE, because
-#: voltage falls as the code rises.
+#: Code at full positive deflection (+SCANNER_INPUT_V). Lower than
+#: DAC_ZERO_CODE, because voltage falls as the code rises.
 DAC_FULL_CODE = volts_to_code(SCANNER_INPUT_V)
 
-#: Middle of the usable span, and so the natural centre for a symmetric sweep.
-DAC_CENTER = (DAC_ZERO_CODE + DAC_FULL_CODE) // 2
+#: Code at full negative deflection (-SCANNER_INPUT_V).
+DAC_NEG_FULL_CODE = volts_to_code(-SCANNER_INPUT_V)
 
-#: Widest sweep that stays inside 0..SCANNER_INPUT_V. This is a *limit*, not
+#: Lowest and highest code ever sent: the +/-5 V window.
+DAC_CODE_MIN = min(DAC_FULL_CODE, DAC_NEG_FULL_CODE)
+DAC_CODE_MAX = max(DAC_FULL_CODE, DAC_NEG_FULL_CODE)
+
+#: The natural centre for a sweep: the rest position, now that the output
+#: swings both ways about it.
+DAC_CENTER = DAC_ZERO_CODE
+
+#: Widest sweep that stays inside +/-SCANNER_INPUT_V. This is a *limit*, not
 #: a default -- see DAC_SAFE_WIDTH.
-DAC_MAX_WIDTH = DAC_ZERO_CODE - DAC_FULL_CODE
+DAC_MAX_WIDTH = DAC_CODE_MAX - DAC_CODE_MIN
 
-#: What the GUI starts with: about 1 V, a fifth of full deflection.
+#: What the GUI starts with: 1 V wide, +/-0.5 V about rest -- a tenth of the
+#: full +/-5 V span, about +/-2 deg optical at the factory scaling (the optics
+#: pass +/-4 deg).
 #:
 #: Full deflection is the worst case the rig can produce -- maximum coil
 #: current, maximum dissipation everywhere in the motor path -- and one
@@ -116,10 +135,10 @@ DAC_MAX_WIDTH = DAC_ZERO_CODE - DAC_FULL_CODE
 #: needs a few degrees, not the mirror's whole travel, so there is no reason
 #: for the default to sit anywhere near the limit. Widen it deliberately if a
 #: wider sheet is really wanted, and watch the temperature while doing so.
-DAC_SAFE_WIDTH = DAC_ZERO_CODE - volts_to_code(1.0)
+DAC_SAFE_WIDTH = volts_to_code(-0.5) - volts_to_code(0.5)
 
-#: Centre that puts DAC_SAFE_WIDTH between 0 V and full deflection.
-DAC_SAFE_CENTER = DAC_ZERO_CODE - DAC_SAFE_WIDTH // 2
+#: The default sweep is centred on the rest position.
+DAC_SAFE_CENTER = DAC_ZERO_CODE
 
 
 # --------------------------------------------------------------------------
@@ -131,17 +150,19 @@ DAC_SAFE_CENTER = DAC_ZERO_CODE - DAC_SAFE_WIDTH // 2
 # 0..5 V, the coil and driver overheating. So the sweep is held to:
 #
 # * at most GALVO_MAX_JUMP_CODES per point (~0.13 V), and
-# * at most GALVO_MAX_SLEW_CODES_PER_MS (~1 V/ms): the full 5 V travel takes
-#   at least 5 ms, so a full-width sweep tops out at a ~100 Hz triangle and a
-#   1 V sweep at ~500 Hz.
+# * at most GALVO_MAX_SLEW_CODES_PER_MS (~1 V/ms): 0..5 V takes at least
+#   5 ms, so a full +/-5 V sweep tops out at a ~50 Hz triangle and a 1 V
+#   sweep at ~500 Hz.
 #
 # The firmware enforces the same two numbers on every DAC word (SPIRenderer.h);
 # the plugin applies them too, so its settings say what really happens and an
-# older firmware is protected as well. Provisional, chosen conservatively
-# without the scanner's datasheet: raise both together, here and in the
-# firmware, only against its large-signal bandwidth and RMS current rating.
-GALVO_MAX_JUMP_CODES = 64
-GALVO_MAX_SLEW_CODES_PER_MS = 500
+# older firmware is protected as well. Both are in codes, so they halved when
+# the DAC went to gain 2x (4 mV a code). Conservative for a 40 Kpps scanner
+# (small-step response <= 0.5 ms; the datasheet gives no large-signal
+# bandwidth): raise both together, here and in the firmware, only against a
+# temperature run -- drivers 1 A mean, galvos 45 degC.
+GALVO_MAX_JUMP_CODES = 32
+GALVO_MAX_SLEW_CODES_PER_MS = 250
 
 
 def min_dwell_us(step: int) -> int:
@@ -219,16 +240,16 @@ class GalvoScanner:
         self.timeout = timeout
         self.boot_delay = boot_delay
         # Codes outside this window are never sent, whatever is asked for.
-        # The window runs from full deflection to 0 V; there is no negative
-        # half on this board. Note the codes are inverted -- more volts is a
-        # lower code -- so the bounds have to be sorted, not assumed.
+        # The window runs from +max_volts to -max_volts. The codes are
+        # inverted -- more volts is a lower code -- so the bounds have to be
+        # sorted, not assumed.
         self.max_volts = max_volts
-        bounds = (volts_to_code(abs(max_volts)), volts_to_code(0.0))
+        bounds = (volts_to_code(abs(max_volts)), volts_to_code(-abs(max_volts)))
         self._code_lo, self._code_hi = min(bounds), max(bounds)
         self._serial = None
         self._qid = 0
         self._sheet: Dict[str, Any] = dict(
-            center=DAC_CENTER, width=DAC_MAX_WIDTH, step=8, dwell_us=10,
+            center=DAC_SAFE_CENTER, width=DAC_SAFE_WIDTH, step=8, dwell_us=200,
             park=DAC_ZERO_CODE, snake=True, axis="Y",
         )
 
@@ -271,9 +292,28 @@ class GalvoScanner:
             )
         self._identity = f"{name} {state.get('identifier_id', '')}".strip()
 
+        # The firmware must use the same code mapping as this client before
+        # any position is sent: a gain-1x firmware reads 2034 as +4 V, and a
+        # gain-2x firmware would read the old 0 V code 4068 as -8 V.
+        self._check_mapping()
+
         if configure:
             self.configure_sheet(**self._sheet)
         return self
+
+    def _check_mapping(self):
+        """Refuse a firmware whose DAC mapping differs from this client's."""
+        info = self.command({"task": "/galvo_get"}) or {}
+        want = {"DAC_ZERO": DAC_ZERO_CODE, "DAC_POS_5V": DAC_FULL_CODE,
+                "DAC_NEG_5V": DAC_NEG_FULL_CODE}
+        got = {k: info.get(k) for k in want}
+        if got != want:
+            self.close()
+            raise GalvoNotAvailable(
+                f"Galvo firmware on {self.port} reports DAC mapping {got}, "
+                f"this client expects {want}. Flash the firmware from this "
+                f"repository (firmware/galvo) -- sending positions now could "
+                f"drive the scanners to full deflection.")
 
     def close(self):
         if self._serial is not None:
@@ -414,7 +454,7 @@ class GalvoScanner:
         return bool(reply) and reply.get("status") == "success"
 
     def light_sheet_off(self) -> bool:
-        """Stop sweeping and park both mirrors mid-range."""
+        """Stop sweeping and park both mirrors at rest (0 V)."""
         return self.park()
 
     def park(self, x: Optional[int] = None, y: Optional[int] = None) -> bool:
