@@ -192,7 +192,14 @@ class LSFTControlWidget(QWidget):
         grp.setLayout(form)
 
         # LSFT board: lasers + capillary rotation.
-        self.edit_port = QLineEdit("auto")
+        # COM4, not "auto": UC2-REST's search opens every port in turn with
+        # pyserial's defaults -- the galvo board's COM7 included, which resets
+        # it and sends it foreign commands. "auto" still works if typed in.
+        self.edit_port = QLineEdit("COM4")
+        self.edit_port.setToolTip(
+            "Port of the LSFT board (lasers, rotation): COM4 on this rig. "
+            "'auto' searches all ports - including the galvo board's, which "
+            "that resets; connect the galvo first if you use it.")
         form.addRow("ESP32 port:", self.edit_port)
         row_esp = QHBoxLayout()
         self.btn_connect_esp = QPushButton("Connect ESP32")
@@ -650,7 +657,7 @@ class LSFTControlWidget(QWidget):
             # choices: the capillary always hangs on the A axis, and its
             # resolution is whatever one motor step is (see STEPS_PER_TURN).
             self.controller = ESP32Controller(
-                serialport=self.edit_port.text().strip() or "auto",
+                serialport=self.edit_port.text().strip() or "COM4",
             ).connect()
         except ESP32NotAvailable as e:
             self.controller = None
