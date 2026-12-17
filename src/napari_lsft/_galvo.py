@@ -34,8 +34,8 @@ The code-to-volts mapping is not what the obvious reading suggests, and
 believing the obvious model once parked the mirror at 80% deflection and
 cooked the driver. Since 2026-12 the firmware runs the DAC at gain 2x and the
 output is **bipolar**: 0 V at code 2034, +5 V at 786, -5 V at 3282, voltage
-*falling* as the code rises. That mapping is predicted from the gain-1x
-measurement and the schematic, not yet measured -- see the constants below and
+*falling* as the code rises. Predicted from the gain-1x measurement and the
+schematic, and confirmed on the rig 2026-12-17 -- see the constants below and
 ``firmware/PINOUT.md``. :meth:`GalvoScanner.connect` refuses a firmware that
 reports a different mapping.
 """
@@ -76,11 +76,17 @@ DAC_MAX = 4095
 # then sits mid-range and the output is bipolar. Same intercept, twice the
 # slope:
 #
-#     V = 8.147 V - 4.0054 mV * code          (gain 2x, PREDICTED)
+#     V = 8.147 V - 4.0054 mV * code          (gain 2x, predicted)
 #
-# PREDICTED, not measured: re-fit with ``galvoctl.py fit`` (PINOUT.md,
-# "Bipolar output") and replace these two numbers, here and in the firmware's
-# SPIRenderer.h, before trusting them beyond the +/-5 V window.
+# Measured 2026-12-17 on DAC A, five codes 1036..3032:
+#
+#     V = 8.117 V - 3.996 mV * code           (worst residual < 10 mV)
+#
+# i.e. 0 V at code 2031, +5 V at 780, -5 V at 3282; DAC B read the same. The
+# predicted constants are kept: they are within 3 codes of the fit at zero,
+# and where they differ (+5 V) they err towards less deflection (786 gives
+# +4.98 V). Re-fit with ``galvoctl.py calibrate`` / ``fit`` if the board is
+# swapped, and update SPIRenderer.h with them.
 DAC_V_AT_CODE_0 = 8.147
 DAC_V_PER_CODE = -0.0040054
 

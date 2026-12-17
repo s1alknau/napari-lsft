@@ -21,7 +21,7 @@ SINGLE mode, which holds the mirrors at a fixed DAC code, and stepped through
 multimeter on the X (and then Y) differential output and read it at each
 step: the voltage must fall monotonically from about +5 V through 0 V to
 about -5 V. Since 2026-12 the DAC runs at gain 2x and the output is bipolar
-and inverted (V = 8.147 V - 4.0054 mV * code, predicted -- see PINOUT.md), and
+and inverted (V = 8.147 V - 4.0054 mV * code, measured -- see PINOUT.md), and
 the firmware refuses any code outside 786..3282 (+/-5 V).
 If it does, DAC, op-amp stage and wiring are all good and anything still
 wrong is mechanical or optical.
@@ -52,7 +52,7 @@ DAC_ZERO_CODE = 2034      # 0 V -- rest, the only safe park
 DAC_FULL_CODE = 786       # +5 V -- the driver's full rated input
 DAC_NEG_FULL_CODE = 3282  # -5 V
 DAC_V_AT_CODE_0 = 8.147
-DAC_V_PER_CODE = -0.0040054   # gain 2x, predicted (PINOUT.md)
+DAC_V_PER_CODE = -0.0040054   # gain 2x, confirmed 2026-12-17 (PINOUT.md)
 
 
 class Board:

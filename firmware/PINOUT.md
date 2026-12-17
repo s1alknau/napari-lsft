@@ -121,7 +121,7 @@ against its stop and cooked the driver for weeks. The constants live in
 `napari_lsft/_galvo.py`; re-measure with `tools/galvo_test.py` if the board is
 ever swapped.
 
-### Bipolar output (DAC gain 2×) — 2026-12-17, predicted, not measured
+### Bipolar output (DAC gain 2×) — predicted, measured 2026-12-17
 
 The output stage in the upstream schematic (`openUC2-LaserScanner/KICAD`) is
 a difference amplifier of about 4 (LM324, 20 kΩ / 10 kΩ) between a
@@ -178,6 +178,31 @@ to it together:
 
 If step 1 shows anything but ≈0 V, or step 3 does not cross zero, go back to
 the `fix/no-reset-on-open` firmware (gain 1x) — the prediction is wrong.
+
+**Measured 2026-12-17**, steps 1–4. Driver 24 V unplugged; the signal plugs
+stayed on the unpowered drivers (200 kΩ, no measurable effect on the
+op-amp-driven lines).
+
+| | `J1005` — DAC A (X) | `J1006` — DAC B (Y) |
+|---|---|---|
+| At rest, code 2034 | 16.1 mV | 2.3 mV |
+| `galvoctl.py status` | `DAC_ZERO 2034`, `DAC_POS_5V 786`, `DAC_NEG_5V 3282`; stored gain-1x scan window dropped to 2034 at boot | — |
+
+`calibrate`, pin 2 (`+`) against pin 3 (`−`):
+
+| Code | 1036 | 1535 | 2034 | 2533 | 3032 |
+|---|---|---|---|---|---|
+| DAC A (X), `J1005` | +3.98 V | +1.98 V | −0.016 V | −2.00 V | −4.00 V |
+| DAC B (Y), `J1006` | same within the meter's reading, not written down | | | | |
+
+Fit, DAC A: **V = 8.117 V − 3.996 mV × code**, worst residual < 10 mV — 0 V at
+code **2031**, +5 V at **780**, −5 V at **3282**. Within 3 codes of the
+prediction at zero; at +5 V the firmware's 786 gives +4.98 V, the safe side.
+The constants stay as predicted. Polarity is as at gain 1x: a low code makes
+pin 2 positive. (The meter first read −3.98 V at 1036 with black on pin 2 —
+the probes, not the board.) X is on `J1005`, Y on `J1006`, as in section 3.
+
+Step 6 — drivers powered — is still open.
 
 **Which header is which DAC — settled 2026-11-04.** Driving one DAC alone at
 2 V with the other at 0 V, both chains wired, the pairing is unambiguous:

@@ -60,7 +60,7 @@ what ran the coil and the amplifier hot.
 
 Since 2026-12 the firmware runs the DAC at gain 2x and the output is bipolar:
 **+5 V at 786, 0 V at 2034, −5 V at 3282** — predicted from the gain-1x line
-and the schematic, until `calibrate` and `fit` confirm it (PINOUT.md,
+and the schematic, confirmed with `calibrate` 2026-12-17 (PINOUT.md,
 "Bipolar output"). The firmware reports its mapping in `/galvo_get`, and
 `napari_lsft`, `galvoctl.py` and `selftest.py` refuse a board that reports a
 different one. `testfw.py` drives the separate `galvo_test` firmware, which

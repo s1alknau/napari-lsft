@@ -70,8 +70,10 @@ static const char *TAG = "Renderer";
 //     V = 4 * (2.048 V - V_dac)
 // The MCP4822 runs at gain 2x (GA bit 0), so V_dac spans 0..4.096 V and the
 // output is BIPOLAR, ~+8.15 V .. -8.25 V:
-//     V = 8.147 V - 4.0054 mV * code        (PREDICTED from the gain-1x fit,
-//                                            not yet measured -- PINOUT.md)
+//     V = 8.147 V - 4.0054 mV * code        (predicted from the gain-1x fit;
+//                                            measured 2026-12-17: 0 V at 2031,
+//                                            +5 V at 780, -5 V at 3282 --
+//                                            PINOUT.md)
 //   code  786 -> +5 V   (the driver's rated input: +/-5 V, 40K-HT)
 //   code 2034 ->  0 V   (rest, no holding current)
 //   code 3282 -> -5 V

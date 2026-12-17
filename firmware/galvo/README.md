@@ -95,7 +95,7 @@ reboots when the port is opened, serial is serviced once per frame so long
 commands are silently dropped, **Y is the
 fast axis**, and the DAC runs at **gain 2x**, which makes the output bipolar —
 +5 V at code 786, 0 V at 2034, −5 V at 3282, falling as the code rises
-(predicted; until 2026-12 it ran at gain 1x and was unipolar, see
+(measured 2026-12-17; until then it ran at gain 1x and was unipolar, see
 `../PINOUT.md`, "Bipolar output"). Scan ranges survive a reboot in NVS;
 `SINGLE` and the single-point positions deliberately do not, `/galvo_act`
 refuses positions outside ±5 V, and every DAC word is clamped to ±5 V by
