@@ -98,6 +98,33 @@ def _guard_wheel(root: QWidget) -> None:
         w.installEventFilter(guard)
 
 
+class _RotationMirror:
+    """The real LSFT board, with a simulated camera following its rotation.
+
+    For a dry run of the whole acquisition without a camera: every move goes
+    to the real board (motor, lasers), and the same angle is applied to the
+    simulated rig, so its frames are projections at the angles the motor
+    really turned to -- and the stack reconstructs like a real one.
+    Everything else is the real controller's.
+    """
+
+    def __init__(self, real, sim):
+        self._real, self._sim = real, sim
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def rotate(self, degrees, *args, **kwargs):
+        out = self._real.rotate(degrees, *args, **kwargs)
+        self._sim.rotate(degrees)
+        return out
+
+    def rotate_steps(self, steps, *args, **kwargs):
+        out = self._real.rotate_steps(steps, *args, **kwargs)
+        self._sim.rotate(steps * 360.0 / self._real.steps_per_turn)
+        return out
+
+
 # --------------------------------------------------------------------------- #
 # Background acquisition worker
 # --------------------------------------------------------------------------- #
@@ -709,12 +736,22 @@ class LSFTControlWidget(QWidget):
             return
         self.lbl_cam.setText(f"<b>Camera: {kind} connected</b>")
 
-        # The simulated rig is its own rotation controller, so picking it also
-        # satisfies the ESP32 half - no hardware needed to exercise the widget.
-        if kind == "simulated":
+        if kind != "simulated":
+            return
+        if self.controller is None:
+            # No board: the simulated rig is its own rotation controller, so
+            # the widget can be exercised with no hardware at all.
             self.controller = self.source
             self.lbl_esp.setText("<b>ESP32: SIMULATED</b>")
             self._set_hw_enabled(True)
+            self.lbl_cam.setText("<b>Camera: simulated</b> (rotation simulated too)")
+        else:
+            # Real board connected: keep it. The motor, lasers and light
+            # sheet run for real; only the frames are simulated, following
+            # the motor's angle (see _RotationMirror).
+            self.lbl_cam.setText(
+                "<b>Camera: simulated frames</b> - motor, lasers and light "
+                "sheet are real")
 
     def _set_hw_enabled(self, enabled: bool):
         # illumination/rotation need the ESP32; acquisition needs both (checked at run)
@@ -903,7 +940,11 @@ class LSFTControlWidget(QWidget):
         self.progress_bar.setValue(0)
         self.btn_acquire.setEnabled(False)
 
-        self._worker = AcquisitionWorker(self.controller, self.source, params)
+        controller = self.controller
+        if (self.combo_source.currentText() == "simulated"
+                and self.controller is not self.source):
+            controller = _RotationMirror(self.controller, self.source)
+        self._worker = AcquisitionWorker(controller, self.source, params)
         self._worker.progress.connect(lambda i, n: self.progress_bar.setValue(i))
         self._worker.finished.connect(self._on_finished)
         self._worker.error.connect(self._on_error)
