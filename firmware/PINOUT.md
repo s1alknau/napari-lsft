@@ -221,14 +221,14 @@ The two scanners sit on one L-bracket, turned 90° against each other and
 offset in height — the usual X-Y pair, the beam going from the first mirror
 to the second.
 
-| | Mirror | Marked on the rig | `GALVO SIG` header | Shaft | Beam sweeps |
-|---|---|---|---|---|---|
-| **DAC A** (X) | **lower** | red **`A`** | **`J1005`** (`L`) | horizontal | vertically |
-| **DAC B** (Y) | **upper** | blue flag | **`J1006`** (`R`) | vertical | horizontally |
+| | Mirror | Marked on the rig | `GALVO SIG` header | Beam sweeps |
+|---|---|---|---|---|
+| **DAC A** (X) | **lower** | red **`A`** | **`J1005`** (`L`) | **horizontally** |
+| **DAC B** (Y) | **upper** | blue flag | **`J1006`** (`R`) | **vertically** |
 
 Both scanners are flagged on the rig: a **red** marker on the lower one,
 labelled `A`, and a **blue** one on the upper. The lower is the scanner fed
-from the horizontal header. The two are identical and carry nothing else
+from `J1005`. The two are identical and carry nothing else
 that distinguishes them, so those flags are the primary record — this table
 only repeats them.
 
@@ -240,16 +240,85 @@ lose track of, and three attempts at it produced no usable answer.
 **An earlier version of this table had the two mirrors the other way
 round.** It was read off a photograph rather than measured.
 
-The **sweep directions** are still derived from the shafts, not seen with a
-beam, and are the one part of this table that remains unverified. Confirm
-them once the laser is in the path. All of it holds only for the bracket as
-mounted — turn it and they turn with it.
+**The sweep directions were wrong until 2026-12-16**, and in exactly the
+same way as the mirror assignment before them: inferred rather than seen.
+They had been read off the shaft orientations, which predicted the opposite
+of what the beam does.
+
+Seen with the green laser on the rig: driving **X** alone between 0 V and
++3 V, eight steps of three seconds each, moves the spot **sideways**. The
+long window was the point — a 24 s run on 2026-12-16 produced two reports
+that could not both be true, because the phases were shorter than the lag
+between seeing something and writing it down. Give each axis a minute.
+
+The **shaft column is therefore gone** from the table above. It was the
+basis of the wrong prediction, so it is not evidence; if the orientations
+are ever wanted, read them off the rig afresh.
+
+All of it holds only for the bracket as mounted — turn it and they turn
+with it.
 
 The firmware treats **Y as the fast axis**, which as wired is the **upper**
-mirror. If the sheet turns out to be formed by the lower one, swap the two
-signal plugs.
+mirror — the one that sweeps *vertically*. A sheet that has to lie flat is
+therefore formed by the **lower** mirror, DAC A.
+
+That needs no re-plugging. `configure_sheet(axis="X")` parks Y and makes
+DAC A the swept axis; every sweep on 2026-12-16 was run that way.
 
 Label the upper one `B` as well, so neither depends on memory.
+
+### Scanning: the point count sets the rate
+
+First continuous sweeps, 2026-12-16. They run in the firmware's own scan mode
+— `configure_sheet()` sets the limits, `{"SINGLE": false}` starts it — not
+word by word over serial. The board scans by itself; the host only watches.
+
+**`tPixelDwelltime` is not what governs the rate.** A sweep over 0…+3 V with
+`STEP_X = 8` makes 188 stops. Asked for 60 Hz, i.e. 88 µs a stop, it visibly
+crawled: the spot wandered instead of fusing into a line, so it ran under
+about 20 Hz. That puts the firmware's own cost near **half a millisecond per
+point**, which swamps any dwell shorter than itself. The galvo README says
+the same from the other side: ~900 Hz is reachable *with few points*.
+
+So a light sheet is set up by **raising `STEP`**, not by shortening the dwell.
+Two dozen stops across the sweep are plenty — the mirror's inertia smooths
+what is left of the staircase.
+
+### The sweep is one-sided
+
+0 V is the mirror's mechanical centre, and this board cannot go below it: at
+code 4095, the far end of the range, the output is **−54 mV**. The scanner
+itself would take ±5 V and deflect both ways; the output stage reaches only
+one of them. "Differential" describes how the signal is carried — each leg
+swings half the amplitude either side of ground — not that the difference
+between them can change sign. It cannot: pin 2 never falls below pin 3.
+
+- **Align on mid-sweep, not on the rest position.** A 0…+5 V sweep whose
+  centre at +2.5 V sits on the optical axis is optically the same as ±2.5 V
+  about that axis. The rest position then lies at one edge of the sheet,
+  which is harmless but surprising the first time.
+- **Which side is a wiring choice.** Swap `+` and `−` at the driver and the
+  same sweep runs the other way.
+- **Half the scanner's travel is unreachable, and it does not matter.** The
+  optics pass ±4° (CAD `LIESMICH.md`, Stand 6); half the travel is several
+  times that.
+
+Making it two-sided means shifting the offset term of the output stage. The
+rails would allow it — the TPS5430's −12 V is measured present — and it would
+also free the 3.1 V of span now wasted above +5 V. The schematic is upstream
+in `KICAD/`, which was deliberately not vendored.
+
+### Thermal, with a scan actually running
+
+| Run | Galvos | Drivers |
+|---|---|---|
+| 0…+0.5 V, 50 Hz, 15 s | cold | lukewarm |
+| 0…+3 V, 15 s, then 30 s | cold | lukewarm |
+
+Lukewarm drivers are the quiescent dissipation at ±24 V and would be there
+with the mirrors standing still. **Scanning did not warm the galvos at all**
+— which is what the November criterion asks for, now under the heaviest load
+this rig has carried.
 
 ### Nothing in the set is defective
 
