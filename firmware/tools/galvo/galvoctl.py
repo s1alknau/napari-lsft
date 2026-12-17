@@ -82,8 +82,10 @@ def cmd_status(g, args):
 def cmd_hold(g, args):
     """Hold one position, blocking.
 
-    It has to block: opening the port resets the S3 and drops whatever was
-    set, so a 'set it and exit' command would undo itself.
+    It used to have to block, because opening and closing the port reset the
+    S3. The port is now opened with DTR/RTS held low and the board keeps what
+    was set -- but the 24 V-off rule in PINOUT.md stands until that has been
+    measured, so this still holds and reports rather than setting and leaving.
     """
     code = resolve(args.position)
     ok = park_axis(g, args.axis, code)

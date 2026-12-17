@@ -59,8 +59,9 @@ bool SINGLE = true;   // Single point mode (stationary position) -- the boot sta
 // 4068 and the voltage falls as the code rises, so 2048 is +4 V -- 80 % of
 // full deflection, held continuously from the moment the board boots. The
 // mirror then stands against its stop with no host connected, which is how
-// the first driver was destroyed. Closing the serial port resets the S3, so
-// this default is reached after every disconnect, not just at power-on.
+// the first driver was destroyed. A pyserial open/close that toggles DTR/RTS
+// resets the S3, so this default is reached after such a disconnect too, not
+// just at power-on (the napari_lsft client now holds both lines low).
 int X_POS = 4068;     // X position for single point mode (0 V)
 int Y_POS = 4068;     // Y position for single point mode (0 V)
 
@@ -485,28 +486,40 @@ void processSerial() {
 
 void app_main()
 {
+  // First thing on every boot: bring up SPI and write 0 V to both scanners.
+  // The SPIRenderer constructor ends by parking both axes at GALVO_CODE_ZERO_V,
+  // so it runs before Serial, NVS and everything else -- until it has run the
+  // MCP4822 holds its power-up state, which on this inverted board is likely
+  // the high-voltage end. It is built from the compile-time defaults above;
+  // the stored scan parameters are applied right after loadParameters().
+  //
+  // It is assigned to the *global* `renderer` declared at the top of this
+  // file: processSerial() pushes every /galvo_act through that pointer, so a
+  // local one here would shadow it and leave the global at nullptr --
+  // parameter updates and the point-cloud commands would silently do nothing.
+  renderer = new SPIRenderer(X_MIN, X_MAX, Y_MIN, Y_MAX, X_OFFSET, Y_OFFSET,
+                             STEP_X, STEP_Y, tPixelDwelltime, nFrames,
+                             SNAKE, SIM,
+                             ENABLE_TRIG_FRAME, ENABLE_TRIG_LINE,
+                             ENABLE_TRIG_PIXEL);
+
   esp_log_level_set("gpio", ESP_LOG_WARN);
   ESP_LOGD(TAG, "Starting up...");
 
   // Initialize Serial
   Serial.begin(115200);
 
-  // Load parameters from preferences
+  // Load parameters from preferences, then hand them to the renderer. Boot
+  // stays in SINGLE at 0 V either way (see loadParameters()).
   loadParameters();
+  renderer->setParameters(X_MIN, X_MAX, Y_MIN, Y_MAX, X_OFFSET, Y_OFFSET,
+                          STEP_X, STEP_Y, tPixelDwelltime, nFrames,
+                          SNAKE, SIM,
+                          ENABLE_TRIG_FRAME, ENABLE_TRIG_LINE,
+                          ENABLE_TRIG_PIXEL);
 
   // Disable the task watchdog for the main task
   esp_task_wdt_delete(xTaskGetIdleTaskHandleForCPU(0));
-
-  // Build the renderer from the parameters loadParameters() just restored, and
-  // assign it to the *global* `renderer` declared at the top of this file:
-  // processSerial() pushes every /galvo_act through that pointer, so a local
-  // one here would shadow it and leave the global at nullptr -- parameter
-  // updates and the point-cloud commands would silently do nothing.
-  renderer = new SPIRenderer(X_MIN, X_MAX, Y_MIN, Y_MAX, X_OFFSET, Y_OFFSET,
-                             STEP_X, STEP_Y, tPixelDwelltime, nFrames,
-                             SNAKE, SIM,
-                             ENABLE_TRIG_FRAME, ENABLE_TRIG_LINE,
-                             ENABLE_TRIG_PIXEL);
 
   while (1) {
     // Process any incoming serial commands

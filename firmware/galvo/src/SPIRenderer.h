@@ -82,12 +82,38 @@ static inline int galvoSafeCode(int code)
   return code;
 }
 
+// ---------------------------------------------------------------------------
+// Speed limits. The voltage limit above stops a scanner being driven past its
+// rated input; it does nothing about *how fast* the input changes. A wide
+// sweep with a big step and no dwell is a near-square wave at full deflection
+// in the kHz range -- every value legal, the coil and driver overheating.
+// So every DAC word also goes through SPIRenderer::sendCodes(), which never
+//   * moves either axis by more than GALVO_MAX_JUMP_CODES in one write
+//     (larger moves -- line flyback, frame wrap, a new hold position, a point
+//     cloud -- are ramped through intermediate codes), nor
+//   * moves faster than GALVO_MAX_SLEW_CODES_PER_MS.
+// 500 codes/ms is ~1 V/ms: the full 0..5 V travel takes at least 5 ms, so a
+// full-width sweep tops out at a ~100 Hz triangle, a 1 V sweep at ~500 Hz.
+// Provisional values, chosen conservatively without the scanner's datasheet:
+// raise them only against its large-signal bandwidth and RMS current rating.
+// Mirror of napari_lsft/_galvo.py (GALVO_MAX_JUMP_CODES, ...).
+// ---------------------------------------------------------------------------
+#define GALVO_MAX_JUMP_CODES 64          // ~0.13 V, 2.6 % of full deflection
+#define GALVO_MAX_SLEW_CODES_PER_MS 500  // ~1 V/ms
+
 typedef struct spi_device_t *spi_device_handle_t; ///< Handle for a device on a SPI bus
 
 class SPIRenderer
 {
 private:
   spi_device_handle_t spi;
+  // Last codes latched into the DAC, and when -- the state of the speed limit.
+  int lastX = GALVO_CODE_ZERO_V;
+  int lastY = GALVO_CODE_ZERO_V;
+  int64_t lastWriteUs = 0;
+  bool dacWritten = false;  // first word after boot is written as is
+  void  latchCodes(int x, int y);
+  void  sendCodes(int x, int y);
   void  drawFrame();
   void  drawFrame_();
   int nX;
