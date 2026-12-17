@@ -247,9 +247,17 @@ class LSFTControlWidget(QWidget):
         # auto-detection -- it enumerates as a bare USB-Serial/JTAG device.
         self.edit_galvo_port = QLineEdit("COM7")
         form.addRow("Galvo port:", self.edit_galvo_port)
+        row_galvo = QHBoxLayout()
         self.btn_connect_galvo = QPushButton("Connect galvo")
         self.btn_connect_galvo.clicked.connect(self._connect_galvo)
-        form.addRow(self.btn_connect_galvo)
+        row_galvo.addWidget(self.btn_connect_galvo)
+        # Releases COM7 for a bench script or a flash -- mirrors parked at
+        # rest first, since the board keeps whatever it was last told.
+        self.btn_disconnect_galvo = QPushButton("Disconnect")
+        self.btn_disconnect_galvo.setEnabled(False)
+        self.btn_disconnect_galvo.clicked.connect(self._disconnect_galvo)
+        row_galvo.addWidget(self.btn_disconnect_galvo)
+        form.addRow(row_galvo)
         self.lbl_galvo = QLabel("<i>Galvo: not connected</i>")
         form.addRow(self.lbl_galvo)
         return grp
@@ -613,6 +621,33 @@ class LSFTControlWidget(QWidget):
         self.lbl_galvo.setText(f"<b>Galvo:</b> {self.galvo.identify()}")
         self.grp_sheet.setEnabled(True)
         self._set_sheet_state("rest")
+        self.btn_connect_galvo.setEnabled(False)
+        self.btn_disconnect_galvo.setEnabled(True)
+
+    def _disconnect_galvo(self):
+        """Park both mirrors at rest, then release the port.
+
+        The port now closes without resetting the board, so the board keeps
+        whatever it was last told -- a running sheet would keep sweeping with
+        nothing able to stop it but the 24 V. So the mirrors go to rest first.
+        """
+        if self.galvo is not None:
+            try:
+                if not self.galvo.light_sheet_off():
+                    show_info("Galvo did not confirm 'mirrors to rest' - "
+                              "check the scanners before leaving them.")
+            except Exception:  # noqa: BLE001 - releasing the port must not raise
+                show_info("Could not park the mirrors - check the scanners.")
+            try:
+                self.galvo.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self.galvo = None
+        self._set_sheet_state("rest")
+        self.lbl_galvo.setText("<i>Galvo: not connected</i>")
+        self.grp_sheet.setEnabled(False)
+        self.btn_connect_galvo.setEnabled(True)
+        self.btn_disconnect_galvo.setEnabled(False)
 
     # ---- light sheet: settings <-> codes ----
     def _sheet_axis(self) -> str:
