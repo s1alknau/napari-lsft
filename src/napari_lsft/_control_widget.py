@@ -39,13 +39,12 @@ from qtpy.QtWidgets import (
 from ._acquire import acquire_stack
 from ._camera import make_frame_source
 from ._galvo import (DAC_CODE_MAX, DAC_CODE_MIN, DAC_FULL_CODE,
-                     DAC_MAX_WIDTH, DAC_NEG_FULL_CODE, DAC_SAFE_CENTER,
-                     DAC_SAFE_WIDTH, DAC_V_PER_CODE, DAC_ZERO_CODE,
-                     GALVO_MAX_JUMP_CODES,
-                     GALVO_MAX_SLEW_CODES_PER_MS, GalvoNotAvailable,
-                     OPTICS_CLEAR_DEG_MECH, min_dwell_us,
-                     sheet_geometry, sweep_hz,
-                     GalvoScanner, code_to_volts)
+                     DAC_NEG_FULL_CODE, DAC_V_PER_CODE, DAC_ZERO_CODE,
+                     GALVO_MAX_JUMP_CODES, GALVO_MAX_SLEW_CODES_PER_MS,
+                     OPTICS_CLEAR_DEG_MECH, SHEET_MM_PER_DEG_MECH,
+                     GalvoNotAvailable, GalvoScanner, code_to_mm,
+                     length_to_width, min_dwell_us, mm_to_code,
+                     sheet_geometry, sweep_hz)
 from ._hardware import ESP32Controller, ESP32NotAvailable
 from ._reconstruction import reconstruct_volume
 
@@ -270,44 +269,133 @@ class LSFTControlWidget(QWidget):
 
     # ---- Light sheet ----
     def _sheet_group(self):
-        """Its own group because it is its own board: the sheet follows the
-        galvo connection, not the ESP32 one."""
-        self.grp_sheet = QGroupBox("Light sheet")
-        grp = self.grp_sheet
-        form = QFormLayout()
-        grp.setLayout(form)
+        """Light sheet and mirror aiming, in mm at the sample.
 
-        # Sweep geometry in DAC counts. Frequency and amplitude are gone:
-        # they described the ESP32's own DAC waveform, and the sheet is now
-        # formed by the UC2 galvo board instead.
-        #
-        # The defaults come from the transfer function in _galvo.py: the
-        # output is bipolar, 0 V (rest) sits at DAC_ZERO_CODE, and voltage
-        # falls as the code rises. Codes are limited to the +/-5 V window the
-        # driver accepts.
-        span = (f"{DAC_FULL_CODE} = {code_to_volts(DAC_FULL_CODE):+.1f} V, "
-                f"{DAC_ZERO_CODE} = 0 V (mirror at rest), "
-                f"{DAC_NEG_FULL_CODE} = "
-                f"{code_to_volts(DAC_NEG_FULL_CODE):+.1f} V")
-        self.spin_sheet_center = QSpinBox()
-        self.spin_sheet_center.setRange(DAC_CODE_MIN, DAC_CODE_MAX)
-        self.spin_sheet_center.setValue(DAC_SAFE_CENTER)
-        self.spin_sheet_center.setToolTip(span)
-        form.addRow(
-            f"Sheet centre ({DAC_CODE_MIN}-{DAC_CODE_MAX}):",
-            self.spin_sheet_center)
-        self.spin_sheet_width = QSpinBox()
-        self.spin_sheet_width.setRange(0, DAC_MAX_WIDTH)
-        self.spin_sheet_width.setValue(DAC_SAFE_WIDTH)
-        self.spin_sheet_width.setToolTip(
-            "Full sweep in DAC codes (about 4 mV each; the 'Sheet' line "
-            "below shows it as angle and mm). Starts at 1 V (+/-0.5 V "
-            "about rest), a tenth of the full +/-5 V span. Widen it "
-            "deliberately and watch the temperature -- full deflection "
-            "is maximum coil current, held continuously.")
-        form.addRow("Sheet width:", self.spin_sheet_width)
+        Its own group because it is its own board: it follows the galvo
+        connection, not the ESP32 one. Everything a user sets is in mm; the
+        DAC codes behind it live in the collapsed "Advanced" part. The mm come
+        from the driver's nominal scaling and the Stand 6 raytrace
+        (``sheet_geometry()`` in _galvo.py) -- good for orientation, not a
+        calibration.
+        """
+        self.grp_sheet = QGroupBox("Light sheet (galvo)")
+        grp = self.grp_sheet
+        vbox = QVBoxLayout()
+        grp.setLayout(vbox)
+        self._sheet_running = False
+
+        # Status first: is anything moving right now?
+        self.lbl_sheet_state = QLabel()
+        self.lbl_sheet_state.setWordWrap(True)
+        vbox.addWidget(self.lbl_sheet_state)
+
+        # ---- the sheet ----
+        form = QFormLayout()
+        vbox.addLayout(form)
+        self.combo_sheet_axis = QComboBox()
+        self.combo_sheet_axis.addItem("Horizontal - X mirror (lower)", "X")
+        self.combo_sheet_axis.addItem("Vertical - Y mirror (upper)", "Y")
+        self.combo_sheet_axis.setToolTip(
+            "Which mirror sweeps. X (DAC A, lower mirror) spreads the sheet "
+            "along Y, Y (DAC B, upper mirror) along Z. The other mirror "
+            "holds still and sets where the sheet sits.")
+        form.addRow("Direction:", self.combo_sheet_axis)
+
+        max_mm = code_to_mm(DAC_FULL_CODE, "X")  # +5 V, the window's edge
+        self.spin_sheet_len = QDoubleSpinBox()
+        self.spin_sheet_len.setRange(0.0, 2 * max_mm)
+        self.spin_sheet_len.setDecimals(2)
+        self.spin_sheet_len.setSingleStep(0.1)
+        self.spin_sheet_len.setSuffix(" mm")
+        self.spin_sheet_len.setValue(1.7)
+        self.spin_sheet_len.setToolTip(
+            "How long the sheet is in the sample. 1.7 mm is +/-1 degree "
+            "of mirror rotation. The optics pass the beam without loss up "
+            f"to about {self._clear_mm('X'):.1f} mm (horizontal) / "
+            f"{self._clear_mm('Y'):.1f} mm (vertical).")
+        form.addRow("Sheet length:", self.spin_sheet_len)
+
+        self.spin_sheet_off = QDoubleSpinBox()
+        self.spin_sheet_off.setRange(-max_mm, max_mm)
+        self.spin_sheet_off.setDecimals(2)
+        self.spin_sheet_off.setSingleStep(0.1)
+        self.spin_sheet_off.setSuffix(" mm")
+        self.spin_sheet_off.setToolTip(
+            "Shifts the sheet along its own length. 0 = centred on the "
+            "mirror's rest position.")
+        form.addRow("Centre shift:", self.spin_sheet_off)
+
+        self.spin_sheet_aim = QDoubleSpinBox()
+        self.spin_sheet_aim.setRange(-max_mm, max_mm)
+        self.spin_sheet_aim.setDecimals(2)
+        self.spin_sheet_aim.setSingleStep(0.05)
+        self.spin_sheet_aim.setSuffix(" mm")
+        self.spin_sheet_aim.setToolTip(
+            "Where the sheet sits across its length, set by the mirror that "
+            "does not sweep. 0 = rest, the only position without holding "
+            "current.")
+        form.addRow("Sheet position:", self.spin_sheet_aim)
+
+        self.lbl_sheet_geom = QLabel()
+        self.lbl_sheet_geom.setWordWrap(True)
+        self.lbl_sheet_geom.setToolTip(
+            "Nominal: driver scaling +/-5 V = +/-10 deg mechanical (seller's "
+            "figure, not measured here) and the Stand 6 raytrace, 0.87 / "
+            "0.86 mm of sheet per mechanical degree.")
+        form.addRow("", self.lbl_sheet_geom)
+
+        row = QHBoxLayout()
+        self.btn_sheet_on = QPushButton("Light sheet ON")
+        self.btn_sheet_on.clicked.connect(self._galvo_on)
+        self.btn_sheet_off = QPushButton("OFF - mirrors to rest")
+        self.btn_sheet_off.clicked.connect(self._galvo_off)
+        row.addWidget(self.btn_sheet_on)
+        row.addWidget(self.btn_sheet_off)
+        vbox.addLayout(row)
+
+        # ---- aiming the mirrors by hand ----
+        vbox.addWidget(QLabel("<b>Point the beam</b> (mirrors hold still)"))
+        aim = QFormLayout()
+        vbox.addLayout(aim)
+        self.spin_aim_x = QDoubleSpinBox()
+        self.spin_aim_y = QDoubleSpinBox()
+        for spin, axis, label in ((self.spin_aim_x, "X", "Horizontal (X):"),
+                                  (self.spin_aim_y, "Y", "Vertical (Y):")):
+            lim = code_to_mm(DAC_FULL_CODE, axis)
+            spin.setRange(-lim, lim)
+            spin.setDecimals(2)
+            spin.setSingleStep(0.1)
+            spin.setSuffix(" mm")
+            spin.setToolTip("Beam position in the sample, relative to the "
+                            "mirror's rest position. Applied with 'Move'.")
+            aim.addRow(label, spin)
+        row = QHBoxLayout()
+        b_move = QPushButton("Move")
+        b_move.clicked.connect(self._galvo_aim)
+        b_rest = QPushButton("Both to rest")
+        b_rest.clicked.connect(self._galvo_rest)
+        row.addWidget(b_move)
+        row.addWidget(b_rest)
+        vbox.addLayout(row)
+
+        # ---- advanced: what the board is actually sent ----
+        self.btn_sheet_adv = QPushButton("Show advanced")
+        self.btn_sheet_adv.setCheckable(True)
+        self.btn_sheet_adv.setFlat(True)
+        vbox.addWidget(self.btn_sheet_adv)
+        adv = QWidget()
+        adv_form = QFormLayout()
+        adv_form.setContentsMargins(0, 0, 0, 0)
+        adv.setLayout(adv_form)
+        adv.setVisible(False)
+        vbox.addWidget(adv)
+        self.btn_sheet_adv.toggled.connect(adv.setVisible)
+        self.btn_sheet_adv.toggled.connect(
+            lambda on: self.btn_sheet_adv.setText(
+                "Hide advanced" if on else "Show advanced"))
+
         # Step and dwell together set how fast the mirror moves. Both are
-        # bounded by the speed limits in _galvo.py: the step can never exceed
+        # bounded by the speed limits in _galvo.py: the step never exceeds
         # GALVO_MAX_JUMP_CODES, and the dwell's minimum follows the step so
         # the sweep never exceeds GALVO_MAX_SLEW_CODES_PER_MS.
         self.spin_sheet_step = QSpinBox()
@@ -316,101 +404,50 @@ class LSFTControlWidget(QWidget):
         self.spin_sheet_step.setToolTip(
             f"DAC codes per point, at most {GALVO_MAX_JUMP_CODES} "
             f"(about {GALVO_MAX_JUMP_CODES * abs(DAC_V_PER_CODE) * 1000:.0f} mV).")
-        form.addRow("Sweep step:", self.spin_sheet_step)
+        adv_form.addRow("Sweep step (codes):", self.spin_sheet_step)
         self.spin_sheet_dwell = QSpinBox()
-        # 200 us with the default 1 V width is at most an 80 Hz triangle -- plenty
-        # for a sheet, and gentle on the galvo.
         self.spin_sheet_dwell.setRange(min_dwell_us(8), 10000)
         self.spin_sheet_dwell.setValue(200)
+        self.spin_sheet_dwell.setSuffix(" us")
         self.spin_sheet_dwell.setToolTip(
             "Time per point. Its minimum follows the step, so the mirror "
-            f"never moves faster than about "
+            "never moves faster than about "
             f"{GALVO_MAX_SLEW_CODES_PER_MS * abs(DAC_V_PER_CODE):.1f} V/ms.")
-        form.addRow("Dwell (us):", self.spin_sheet_dwell)
-        self.lbl_sweep_hz = QLabel("")
-        form.addRow("Sweep rate:", self.lbl_sweep_hz)
-        self.spin_sheet_step.valueChanged.connect(self._update_sweep_limits)
-        self.spin_sheet_dwell.valueChanged.connect(self._update_sweep_limits)
-        self.spin_sheet_width.valueChanged.connect(self._update_sweep_limits)
-        self._update_sweep_limits()
-        # Two scanners, one per axis, each on its own DAC output. One sweeps
-        # to form the sheet; the other holds a position, which is what aims
-        # the sheet. So the parked position is a real control now, not a
-        # placeholder for an output nothing is wired to.
-        self.spin_sheet_park = QSpinBox()
-        self.spin_sheet_park.setRange(DAC_CODE_MIN, DAC_CODE_MAX)
-        self.spin_sheet_park.setValue(DAC_ZERO_CODE)
-        self.spin_sheet_park.setToolTip(
-            "Where the axis that is not sweeping is held -- this is what "
-            "aims the sheet. 0 V is the mirror's rest position and the only "
-            "one that costs no holding current.")
-        form.addRow("Parked axis position:", self.spin_sheet_park)
-        # Y is the firmware's fast axis ("BEWARE: Y is pixelclock"), so it is
-        # the natural one to sweep. Which physical scanner hangs on which
-        # output is not discoverable from the firmware -- swap the cables or
-        # this setting, whichever is easier.
-        self.combo_sheet_axis = QComboBox()
-        self.combo_sheet_axis.addItem("Y  (DAC B)", "Y")
-        self.combo_sheet_axis.addItem("X  (DAC A)", "X")
-        self.combo_sheet_axis.setToolTip(
-            "Which output sweeps to form the sheet. The other is held at "
-            "the parked position above.")
-        form.addRow("Sweep axis:", self.combo_sheet_axis)
-        # The sweep in terms that mean something at the sample: mirror angle
-        # and sheet length / position in mm. Nominal driver scaling and the
-        # Stand 6 raytrace -- see sheet_geometry() in _galvo.py.
-        self.lbl_sheet_geom = QLabel("")
-        self.lbl_sheet_geom.setWordWrap(True)
-        self.lbl_sheet_geom.setToolTip(
-            "From the driver's nominal scaling (+/-5 V = +/-10 deg mechanical, "
-            "not measured here) and the Stand 6 raytrace (0.87 / 0.86 mm of "
-            "sheet travel per mechanical degree). Loss-free up to "
-            f"+/-{OPTICS_CLEAR_DEG_MECH['X']:.0f} deg (X) and "
-            f"+/-{OPTICS_CLEAR_DEG_MECH['Y']:.0f} deg (Y) mechanical; beyond "
-            "that the focus lens clips the beam.")
-        form.addRow("Sheet:", self.lbl_sheet_geom)
-        self.spin_sheet_center.valueChanged.connect(self._update_sheet_geometry)
-        self.spin_sheet_width.valueChanged.connect(self._update_sheet_geometry)
-        self.combo_sheet_axis.currentIndexChanged.connect(
-            self._update_sheet_geometry)
-        self._update_sheet_geometry()
-        row_g = QHBoxLayout()
-        b_g_on = QPushButton("Light sheet ON"); b_g_on.clicked.connect(self._galvo_on)
-        b_g_off = QPushButton("Light sheet OFF"); b_g_off.clicked.connect(self._galvo_off)
-        row_g.addWidget(b_g_on); row_g.addWidget(b_g_off)
-        form.addRow(row_g)
+        adv_form.addRow("Dwell per point:", self.spin_sheet_dwell)
+        self.lbl_sheet_codes = QLabel()
+        self.lbl_sheet_codes.setWordWrap(True)
+        adv_form.addRow("Sent to board:", self.lbl_sheet_codes)
 
-        # Hold both mirrors at fixed codes, no scan engine involved. Two
-        # jobs: aligning the beam by hand, and the measurement that produced
-        # the transfer function in _galvo.py -- step a code with a meter
-        # across one driver's signal input and watch it walk from +5 V at
-        # DAC_FULL_CODE through 0 V at DAC_ZERO_CODE to -5 V at
-        # DAC_NEG_FULL_CODE.
-        #
-        # Setting the two axes to *different* codes is also how you find out
-        # which physical scanner hangs on which output.
-        tip = (f"{DAC_ZERO_CODE} = 0 V, mirror at rest. {DAC_FULL_CODE} and "
-               f"{DAC_NEG_FULL_CODE} = +/-5 V, full deflection -- maximum "
-               f"coil current, do not leave it there.")
+        # Raw codes, for measuring the transfer function with a meter.
+        tip = (f"{DAC_ZERO_CODE} = 0 V (rest), {DAC_FULL_CODE} = +5 V, "
+               f"{DAC_NEG_FULL_CODE} = -5 V. Measure + against - at a "
+               f"driver's signal input, not against ground.")
         self.spin_hold_x = QSpinBox()
-        self.spin_hold_x.setRange(DAC_CODE_MIN, DAC_CODE_MAX)
-        self.spin_hold_x.setValue(DAC_ZERO_CODE)
-        self.spin_hold_x.setSingleStep(100)
-        self.spin_hold_x.setToolTip(tip)
-        form.addRow("Hold X (DAC A):", self.spin_hold_x)
         self.spin_hold_y = QSpinBox()
-        self.spin_hold_y.setRange(DAC_CODE_MIN, DAC_CODE_MAX)
-        self.spin_hold_y.setValue(DAC_ZERO_CODE)
-        self.spin_hold_y.setSingleStep(100)
-        self.spin_hold_y.setToolTip(tip)
-        form.addRow("Hold Y (DAC B):", self.spin_hold_y)
-        b_park = QPushButton("Hold mirrors at these positions")
+        for spin, label in ((self.spin_hold_x, "Hold X code (DAC A):"),
+                            (self.spin_hold_y, "Hold Y code (DAC B):")):
+            spin.setRange(DAC_CODE_MIN, DAC_CODE_MAX)
+            spin.setValue(DAC_ZERO_CODE)
+            spin.setSingleStep(25)
+            spin.setToolTip(tip)
+            adv_form.addRow(label, spin)
+        b_park = QPushButton("Hold these codes")
         b_park.clicked.connect(self._galvo_park)
-        form.addRow(b_park)
-        self.lbl_park = QLabel("")
-        self.lbl_park.setWordWrap(True)
-        form.addRow(self.lbl_park)
+        adv_form.addRow(b_park)
+
+        for w in (self.spin_sheet_len, self.spin_sheet_off,
+                  self.spin_sheet_aim, self.spin_sheet_step,
+                  self.spin_sheet_dwell):
+            w.valueChanged.connect(self._update_sheet_view)
+        self.combo_sheet_axis.currentIndexChanged.connect(self._update_sheet_view)
+        self._set_sheet_state("rest")
+        self._update_sheet_view()
         return grp
+
+    @staticmethod
+    def _clear_mm(axis: str) -> float:
+        """Sheet length the optics pass without loss on ``axis``."""
+        return (2 * OPTICS_CLEAR_DEG_MECH[axis] * SHEET_MM_PER_DEG_MECH[axis])
 
     # ---- Rotation ----
     def _rotation_group(self):
@@ -483,6 +520,8 @@ class LSFTControlWidget(QWidget):
     # ------------------------------------------------------------------ #
     def _connect_galvo(self):
         try:
+            # connect() checks the firmware's DAC mapping and parks both
+            # mirrors at rest; nothing sweeps until "Light sheet ON".
             self.galvo = GalvoScanner(
                 port=self.edit_galvo_port.text().strip() or "COM7",
             ).connect()
@@ -491,54 +530,70 @@ class LSFTControlWidget(QWidget):
             self.lbl_galvo.setText("<i>Galvo: not connected</i>")
             show_info(str(e))
             return
-        # connect() already applied the sweep, because opening the port reboots
-        # the board and nothing it stores survives that.
-        self._apply_sheet()
         self.lbl_galvo.setText(f"<b>Galvo:</b> {self.galvo.identify()}")
         self.grp_sheet.setEnabled(True)
+        self._set_sheet_state("rest")
 
-    def _update_sweep_limits(self, *_):
-        """Keep the dwell above the step's minimum and show the sweep rate."""
-        step = self.spin_sheet_step.value()
-        self.spin_sheet_dwell.setMinimum(min_dwell_us(step))
-        hz = sweep_hz(self.spin_sheet_width.value(), step,
-                      self.spin_sheet_dwell.value())
-        # An upper bound: the firmware's own time per point comes on top.
-        self.lbl_sweep_hz.setText(f"at most {hz:.0f} Hz (triangle)")
-
-    def _update_sheet_geometry(self, *_):
-        """Show the sweep as mirror angle and as sheet length in mm."""
-        axis = self.combo_sheet_axis.currentData()
-        g = sheet_geometry(self.spin_sheet_center.value(),
-                           self.spin_sheet_width.value(), axis)
-        where = "Y" if axis == "X" else "Z"
-        text = (f"&plusmn;{g['half_volts']:.2f} V = "
-                f"&plusmn;{g['half_deg_mech']:.1f}&deg; mech "
-                f"(&plusmn;{g['half_deg_opt']:.1f}&deg; opt) &rarr; "
-                f"<b>{g['length_mm']:.2f} mm</b> long in {where}")
-        if abs(g["centre_mm"]) >= 0.005:
-            text += f", centre {g['centre_mm']:+.2f} mm off rest"
-        if not g["clear"]:
-            text += (f"<br><font color='#d08000'>edge at "
-                     f"{g['edge_deg_mech']:.1f}&deg; mech: beyond the "
-                     f"loss-free range of the optics, the sheet edge is "
-                     f"clipped</font>")
-        self.lbl_sheet_geom.setText(text)
+    # ---- light sheet: settings <-> codes ----
+    def _sheet_axis(self) -> str:
+        return self.combo_sheet_axis.currentData()
 
     def _sheet_kwargs(self) -> dict:
+        """The mm settings, converted to what GalvoScanner sends."""
+        axis = self._sheet_axis()
+        other = "Y" if axis == "X" else "X"
         return dict(
-            center=self.spin_sheet_center.value(),
-            width=self.spin_sheet_width.value(),
+            center=mm_to_code(self.spin_sheet_off.value(), axis),
+            width=length_to_width(self.spin_sheet_len.value(), axis),
             step=self.spin_sheet_step.value(),
             dwell_us=self.spin_sheet_dwell.value(),
-            park=self.spin_sheet_park.value(),
-            axis=self.combo_sheet_axis.currentData(),
+            park=mm_to_code(self.spin_sheet_aim.value(), other),
+            axis=axis,
         )
 
-    def _apply_sheet(self) -> bool:
+    def _update_sheet_view(self, *_):
+        """Refresh the readouts; mark settings changed while running."""
+        step = self.spin_sheet_step.value()
+        self.spin_sheet_dwell.setMinimum(min_dwell_us(step))
+        kw = self._sheet_kwargs()
+        axis = kw["axis"]
+        g = sheet_geometry(kw["center"], kw["width"], axis)
+        text = (f"= &plusmn;{g['half_deg_mech']:.1f}&deg; mirror rotation "
+                f"(&plusmn;{g['half_volts']:.2f} V)")
+        lo, hi = kw["center"] - kw["width"] // 2, kw["center"] + kw["width"] // 2
+        if lo < DAC_CODE_MIN or hi > DAC_CODE_MAX:
+            text += ("<br><font color='#d08000'>beyond the driver's +/-5 V "
+                     "- the sweep is cut off at the limit</font>")
+        elif not g["clear"]:
+            text += ("<br><font color='#d08000'>longer than the optics pass "
+                     "without loss - the sheet's ends are dimmed</font>")
+        self.lbl_sheet_geom.setText(text)
+        hz = sweep_hz(kw["width"], step, self.spin_sheet_dwell.value())
+        self.lbl_sheet_codes.setText(
+            f"{axis}: centre {kw['center']}, width {kw['width']} codes; "
+            f"other axis held at {kw['park']}. "
+            f"At most {hz:.0f} Hz (firmware time per point comes on top).")
+        if self._sheet_running:
+            self.btn_sheet_on.setText("Apply changes")
+
+    def _set_sheet_state(self, state: str):
+        """Show what the mirrors are doing: 'rest', 'held', 'running'."""
+        self._sheet_running = state == "running"
+        self.btn_sheet_on.setText("Light sheet ON")
+        if state == "running":
+            what = self.combo_sheet_axis.currentText().split(" - ")[0].lower()
+            text = (f"<span style='color:#16a34a'>&#9679;</span> "
+                    f"<b>Light sheet running</b> - {what}, "
+                    f"{self.spin_sheet_len.value():.2f} mm")
+        elif state == "held":
+            text = ("<span style='color:#d08000'>&#9679;</span> "
+                    "<b>Mirrors held off rest</b> - holding current flows")
+        else:
+            text = ("<span style='color:#6b7280'>&#9679;</span> "
+                    "<b>Mirrors at rest</b> (0 V)")
         if self.galvo is None:
-            return False
-        return self.galvo.configure_sheet(**self._sheet_kwargs())
+            text = "<i>Connect the galvo board to use this section.</i>"
+        self.lbl_sheet_state.setText(text)
 
     def _connect_esp32(self):
         try:
@@ -677,29 +732,46 @@ class LSFTControlWidget(QWidget):
         return True
 
     def _galvo_on(self):
-        if self._galvo_guard():
-            self._apply_sheet()
-            if not self.galvo.light_sheet_on():
-                show_info("Galvo did not acknowledge - is it still scanning a "
-                          "long frame? Try again.")
+        if not self._galvo_guard():
+            return
+        self.galvo.set_sheet(**self._sheet_kwargs())
+        if self.galvo.light_sheet_on():
+            self._set_sheet_state("running")
+        else:
+            show_info("Galvo did not acknowledge - is it still scanning a "
+                      "long frame? Try again.")
 
     def _galvo_off(self):
-        if self._galvo_guard():
-            self.galvo.light_sheet_off()
+        if self._galvo_guard() and self.galvo.light_sheet_off():
+            self._set_sheet_state("rest")
+
+    def _galvo_aim(self):
+        """Hold the beam at the two mm positions."""
+        if not self._galvo_guard():
+            return
+        x = mm_to_code(self.spin_aim_x.value(), "X")
+        y = mm_to_code(self.spin_aim_y.value(), "Y")
+        if self.galvo.park(x=x, y=y):
+            at_rest = x == DAC_ZERO_CODE and y == DAC_ZERO_CODE
+            self._set_sheet_state("rest" if at_rest else "held")
+        else:
+            show_info("Galvo did not acknowledge - try again.")
+
+    def _galvo_rest(self):
+        self.spin_aim_x.setValue(0.0)
+        self.spin_aim_y.setValue(0.0)
+        self._galvo_off()
 
     def _galvo_park(self):
-        """Hold both mirrors at the codes in the two spin boxes."""
+        """Hold both mirrors at raw codes (Advanced) - for the meter."""
         if not self._galvo_guard():
             return
         x, y = self.spin_hold_x.value(), self.spin_hold_y.value()
         if self.galvo.park(x=x, y=y):
-            self.lbl_park.setText(
-                f"<i>holding X={x} ({code_to_volts(x):+.2f} V) and "
-                f"Y={y} ({code_to_volts(y):+.2f} V). Measure across + and "
-                f"&minus; at a driver's signal input, not against "
-                f"ground.</i>")
+            at_rest = x == DAC_ZERO_CODE and y == DAC_ZERO_CODE
+            self._set_sheet_state("rest" if at_rest else "held")
         else:
-            self.lbl_park.setText("<i>no acknowledgement &mdash; try again</i>")
+            show_info("Galvo did not acknowledge - try again.")
 
     # ------------------------------------------------------------------ #
     # Rotation handlers
@@ -749,6 +821,10 @@ class LSFTControlWidget(QWidget):
                       "- the sheet will not be switched. Connect it, or untick "
                       "the box and drive the sweep yourself.")
 
+        if self.galvo is not None:
+            # The sweep the acquisition switches on is the one set here.
+            self.galvo.set_sheet(**self._sheet_kwargs())
+
         params = dict(
             n_angles=self.spin_nangles.value(),
             angle_start=self.spin_astart.value(),
@@ -773,9 +849,15 @@ class LSFTControlWidget(QWidget):
         self._worker.error.connect(self._on_error)
         self._worker.start()
 
+    def _after_acquisition(self):
+        # With auto light sheet the acquisition switched the sweep off again.
+        if self._acq_params.get("auto_galvo") and self.galvo is not None:
+            self._set_sheet_state("rest")
+
     def _on_finished(self, result):
         self.progress_bar.setVisible(False)
         self.btn_acquire.setEnabled(True)
+        self._after_acquisition()
 
         if not isinstance(result, np.ndarray):
             show_info(f"Acquisition saved to {result}")
@@ -802,4 +884,5 @@ class LSFTControlWidget(QWidget):
     def _on_error(self, msg):
         self.progress_bar.setVisible(False)
         self.btn_acquire.setEnabled(True)
+        self._after_acquisition()
         show_info(f"Acquisition error: {msg}")

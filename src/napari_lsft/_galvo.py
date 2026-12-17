@@ -169,6 +169,27 @@ SHEET_MM_PER_DEG_MECH = {"X": 0.87, "Y": 0.86}
 OPTICS_CLEAR_DEG_MECH = {"X": 3.0, "Y": 4.0}
 
 
+def mm_per_volt(axis: str) -> float:
+    """Sheet travel in the sample per volt on ``axis`` (nominal)."""
+    axis = "X" if str(axis).upper().startswith("X") else "Y"
+    return SCANNER_DEG_MECH_PER_VOLT * SHEET_MM_PER_DEG_MECH[axis]
+
+
+def mm_to_code(mm: float, axis: str) -> int:
+    """DAC code that puts the sheet ``mm`` from rest (nominal scaling)."""
+    return volts_to_code(mm / mm_per_volt(axis))
+
+
+def code_to_mm(code: int, axis: str) -> float:
+    """Sheet offset from rest for a DAC code (nominal scaling)."""
+    return code_to_volts(code) * mm_per_volt(axis)
+
+
+def length_to_width(length_mm: float, axis: str) -> int:
+    """Sweep width in DAC codes for a sheet ``length_mm`` long."""
+    return int(round(abs(length_mm) / mm_per_volt(axis) / abs(DAC_V_PER_CODE)))
+
+
 def sheet_geometry(center: int, width: int, axis: str = "Y") -> Dict[str, float]:
     """What a sweep means at the mirror and in the sample.
 
@@ -312,12 +333,14 @@ class GalvoScanner:
     # Connection
     # ------------------------------------------------------------------ #
     def connect(self, configure: bool = True):
-        """Open the port without resetting the board and apply the sweep settings.
+        """Open the port without resetting the board, check it, park the mirrors.
 
         The port is opened with DTR/RTS held low (:func:`open_without_reset`),
         so the board keeps running and the first query is answered at once. If
         it is not -- the board is still booting -- wait ``boot_delay`` once and
-        ask again.
+        ask again. Then the firmware's DAC mapping is checked, and with
+        ``configure`` (the default) both mirrors are parked at rest. Nothing
+        sweeps until :meth:`light_sheet_on`.
         """
         try:
             import serial  # noqa: F401  lazy: optional dependency
@@ -353,7 +376,10 @@ class GalvoScanner:
         self._check_mapping()
 
         if configure:
-            self.configure_sheet(**self._sheet)
+            # Connecting means "mirrors at rest". Sending the sweep settings
+            # here would start the sweep: the firmware switches to scanning
+            # whenever scan parameters arrive. light_sheet_on() sends them.
+            self.park()
         return self
 
     def _check_mapping(self):
@@ -493,6 +519,11 @@ class GalvoScanner:
             reply = self.command(payload)
             ok = ok and bool(reply) and reply.get("status") == "success"
         return ok
+
+    def set_sheet(self, **sheet) -> None:
+        """Store sweep settings (as for :meth:`configure_sheet`) without
+        sending them; :meth:`light_sheet_on` applies them."""
+        self._sheet.update(sheet)
 
     def light_sheet_on(self, **_ignored) -> bool:
         """Start sweeping.
