@@ -490,6 +490,9 @@ middle pin is `+`; repeat on both headers):
 | b | open/close COM7 in a terminal that toggles DTR/RTS | reset visible on the console; trace flat | the soft reset disturbs the DAC — rule 3 is essential |
 | c | 12 V off, 1 s, 12 V on, trigger on the rising 12 V | step to ≈0 V within the boot; note height and length of any pulse first | pulse towards 8 V → drivers on a separate, firmware-enabled supply |
 | d | `{"SINGLE": false}` scan, then close the port with the client | scan keeps running after close | the close still resets the board |
+| e | hold X at 4068, then at 1571 (`galvoctl.py hold`), scope on the X input | a ramp of about 5 ms, no step | the speed limit is not in the flashed firmware |
+
+Step e checks the speed limit (section 7), not the switch-on behaviour.
 
 If a, b and d are flat and c shows no pulse beyond the noise, steps 3 and the
 "24 V off first" order can be relaxed to "12 V before 24 V". Record the
@@ -637,5 +640,6 @@ signal input (`+` against `−`), not at the coil.
 | Coil current | 700 mA average max (manual) |
 | Galvo temperature | switch off above 45 °C (manual) |
 | Scanner signal input | ±5 V differential, 200 kΩ — enforced in software by `SCANNER_INPUT_V` |
+| Scan speed | at most 64 codes (≈0.13 V) per DAC write and 500 codes/ms (≈1 V/ms): full 0…5 V travel ≥ 5 ms, a full-width sweep ≤ ≈100 Hz. Enforced on every DAC word by the firmware (`sendCodes()`, `SPIRenderer.h`) and mirrored in `_galvo.py`. Provisional — set without the scanner's datasheet; raise only against its large-signal bandwidth and RMS current. |
 | Driver supply | ±15 V nominal, running on ±12 V here |
 | Heatsink | the driver's black bracket must stay on — it is the TDA2030's heatsink |

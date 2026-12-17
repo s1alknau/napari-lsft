@@ -14,6 +14,7 @@
 #include "soc/gpio_struct.h" // Gives you GPIO.out_w1ts, etc.
 #include "hal/gpio_types.h"
 #include "esp_rom_sys.h" // For ets_delay_us()
+#include "esp_timer.h"   // esp_timer_get_time() for the speed limit
 
 static const char *TAG = "SPIRenderer";
 
@@ -118,12 +119,86 @@ void trigger_camera(int tPixelDwelltime, int triggerPin = PIN_NUM_TRIG_PIXEL)
 }
 
 ////////////////////////////////////////////////////////////////
+// The only two functions that write the DAC. See the speed limits in
+// SPIRenderer.h: sendCodes() clamps to 0..5 V and ramps any move that is too
+// big or too fast; latchCodes() is the raw SPI write underneath it.
+////////////////////////////////////////////////////////////////
+void SPIRenderer::latchCodes(int x, int y)
+{
+  spi_transaction_t t1 = {};
+  t1.length = 16;
+  t1.flags = SPI_TRANS_USE_TXDATA;
+  t1.tx_data[0] = (0b00110000 | ((x >> 8) & 0x0F));
+  t1.tx_data[1] = (x & 0xFF);
+
+  spi_transaction_t t2 = {};
+  t2.length = 16;
+  t2.flags = SPI_TRANS_USE_TXDATA;
+  t2.tx_data[0] = (0b10110000 | ((y >> 8) & 0x0F));
+  t2.tx_data[1] = (y & 0xFF);
+
+  GPIO.out_w1tc = (1U << PIN_NUM_LDAC);  // hold LDAC low
+  spi_device_polling_transmit(spi, &t1); // send X
+  spi_device_polling_transmit(spi, &t2); // send Y
+  GPIO.out_w1ts = (1U << PIN_NUM_LDAC);  // latch both channels
+
+  lastX = x;
+  lastY = y;
+  lastWriteUs = esp_timer_get_time();
+  dacWritten = true;
+}
+
+static inline int stepToward(int from, int to, int maxStep)
+{
+  int d = to - from;
+  if (d > maxStep) d = maxStep;
+  if (d < -maxStep) d = -maxStep;
+  return from + d;
+}
+
+void SPIRenderer::sendCodes(int x, int y)
+{
+  x = galvoSafeCode(x);
+  y = galvoSafeCode(y);
+
+  // The very first word after power-up is the boot park: write it at once.
+  if (!dacWritten)
+  {
+    latchCodes(x, y);
+    return;
+  }
+
+  do
+  {
+    int nx = stepToward(lastX, x, GALVO_MAX_JUMP_CODES);
+    int ny = stepToward(lastY, y, GALVO_MAX_JUMP_CODES);
+    int dx = nx > lastX ? nx - lastX : lastX - nx;
+    int dy = ny > lastY ? ny - lastY : lastY - ny;
+    int move = dx > dy ? dx : dy;
+
+    // Earliest time this move may happen without exceeding the slew rate.
+    // Time already spent since the last write (dwell, triggers, SPI) counts,
+    // so a sweep that is slow enough is never delayed.
+    int64_t earliest = lastWriteUs + ((int64_t)move * 1000 + GALVO_MAX_SLEW_CODES_PER_MS - 1) / GALVO_MAX_SLEW_CODES_PER_MS;
+    int64_t now = esp_timer_get_time();
+    if (now < earliest)
+      esp_rom_delay_us((uint32_t)(earliest - now));
+
+    latchCodes(nx, ny);
+  } while (lastX != x || lastY != y);
+}
+
+////////////////////////////////////////////////////////////////
 // The SPIRenderer class
 ////////////////////////////////////////////////////////////////
 SPIRenderer::SPIRenderer(int xmin, int xmax, int ymin, int ymax, int xoffset, int yoffset,
                          int stepx, int stepy, int tPixelDwelltime, int nFramesI, bool snake, bool sim,
                          bool enableTrigFrame, bool enableTrigLine, bool enableTrigPixel)
 {
+  // A step below 1 would never finish a line (and divides by zero below).
+  if (stepx < 1) stepx = 1;
+  if (stepy < 1) stepy = 1;
+
   // Avoid variable shadowing:
   this->tPixelDwelltime = tPixelDwelltime;
 
@@ -223,6 +298,10 @@ void SPIRenderer::setParameters(int xmin, int xmax, int ymin, int ymax, int xoff
                                 int stepx, int stepy, int tPixelDwelltime, int nFramesI, bool snake, bool sim,
                                 bool enableTrigFrame, bool enableTrigLine, bool enableTrigPixel)
 {
+  // A step below 1 would never finish a line (and divides by zero below).
+  if (stepx < 1) stepx = 1;
+  if (stepy < 1) stepy = 1;
+
   // Again, fix shadowing
   this->tPixelDwelltime = tPixelDwelltime;
 
@@ -406,23 +485,8 @@ void SPIRenderer::drawFrame()
       int dacXw = dacX + X_OFFSET; // clamp(dacX + X_OFFSET, 0, 4095);
       int dacYw = dacY + Y_OFFSET; // clamp(dacY + Y_OFFSET + simYOffset, 0, 4095);
 
-      spi_transaction_t t1 = {};
-      t1.length = 16;
-      t1.flags = SPI_TRANS_USE_TXDATA;
-      t1.tx_data[0] = (0b00110000 | ((galvoSafeCode(dacXw) >> 8) & 0x0F));
-      t1.tx_data[1] = (galvoSafeCode(dacXw) & 0xFF);
-
-      spi_transaction_t t2 = {};
-      t2.length = 16;
-      t2.flags = SPI_TRANS_USE_TXDATA;
-      t2.tx_data[0] = (0b10110000 | ((galvoSafeCode(dacYw) >> 8) & 0x0F));
-      t2.tx_data[1] = (galvoSafeCode(dacYw) & 0xFF);
-
-      // Update DACs (atomic latch)
-      GPIO.out_w1tc = (1U << PIN_NUM_LDAC);
-      spi_device_polling_transmit(spi, &t1);
-      spi_device_polling_transmit(spi, &t2);
-      GPIO.out_w1ts = (1U << PIN_NUM_LDAC);
+      // Update DACs (speed-limited, see SPIRenderer.h)
+      sendCodes(dacXw, dacYw);
 
       // --------------------------------------------------------------
       // PIXEL PULSE — synchronous, stable, and jitter-free
@@ -461,16 +525,7 @@ void SPIRenderer::drawFrame()
       int dacYw = dacY + Y_OFFSET; // clamp(dacY + Y_OFFSET + simYOffset, 0, 4095);
 
 
-      spi_transaction_t t2 = {};
-      t2.length = 16;
-      t2.flags = SPI_TRANS_USE_TXDATA;
-      t2.tx_data[0] = (0b10110000 | ((galvoSafeCode(dacYw) >> 8) & 0x0F));
-      t2.tx_data[1] = (galvoSafeCode(dacYw) & 0xFF);
-
-      // Update DACs (atomic latch)
-      GPIO.out_w1tc = (1U << PIN_NUM_LDAC);
-      spi_device_polling_transmit(spi, &t2);
-      GPIO.out_w1ts = (1U << PIN_NUM_LDAC);
+      sendCodes(lastX, dacYw);
 
       // add a little delay to allow settling
       esp_rom_delay_us(tPixelDwelltime);
@@ -584,24 +639,7 @@ void SPIRenderer::drawFrame_()
       dacYWithOffset = (dacYWithOffset < 0) ? 0 : ((dacYWithOffset > 4095) ? 4095 : dacYWithOffset);
       // move to first pixel prior to triggering and pause for a bit, but not in snake/sim mode
 
-      // Prepare SPI transactions for X and Y
-      spi_transaction_t t1 = {};
-      t1.length = 16;
-      t1.flags = SPI_TRANS_USE_TXDATA;
-      t1.tx_data[0] = (0b00110000 | ((galvoSafeCode(dacXWithOffset) >> 8) & 0x0F));
-      t1.tx_data[1] = (galvoSafeCode(dacXWithOffset) & 0xFF);
-
-      spi_transaction_t t2 = {};
-      t2.length = 16;
-      t2.flags = SPI_TRANS_USE_TXDATA;
-      t2.tx_data[0] = (0b10110000 | ((galvoSafeCode(dacYWithOffset) >> 8) & 0x0F));
-      t2.tx_data[1] = (galvoSafeCode(dacYWithOffset) & 0xFF);
-
-      // Fewer LDAC toggles: latch once per pixel
-      GPIO.out_w1tc = (1U << PIN_NUM_LDAC);  // hold LDAC low
-      spi_device_polling_transmit(spi, &t1); // send X
-      spi_device_polling_transmit(spi, &t2); // send Y
-      GPIO.out_w1ts = (1U << PIN_NUM_LDAC);  // latch both channels
+      sendCodes(dacXWithOffset, dacYWithOffset);
 
       // Optionally set a trigger directly for the pixel
       if (ENABLE_TRIG_PIXEL)
@@ -669,17 +707,7 @@ void SPIRenderer::drawFrame_()
       dacYWithOffset = (dacYWithOffset < 0) ? 0 : ((dacYWithOffset > 4095) ? 4095 : dacYWithOffset);
       // move to first pixel prior to triggering and pause for a bit, but not in snake/sim mode
 
-      spi_transaction_t t2 = {};
-      t2.length = 16;
-      t2.flags = SPI_TRANS_USE_TXDATA;
-      t2.tx_data[0] = (0b10110000 | ((galvoSafeCode(dacYWithOffset) >> 8) & 0x0F));
-      t2.tx_data[1] = (galvoSafeCode(dacYWithOffset) & 0xFF);
-
-      // Fewer LDAC toggles: latch once per pixel
-      GPIO.out_w1tc = (1U << PIN_NUM_LDAC); // hold LDAC low
-
-      spi_device_polling_transmit(spi, &t2); // send Y
-      GPIO.out_w1ts = (1U << PIN_NUM_LDAC);  // latch both channels
+      sendCodes(lastX, dacYWithOffset);
 
       // Optionally set a trigger directly for the pixel
       if (ENABLE_TRIG_PIXEL)
@@ -740,28 +768,7 @@ void SPIRenderer::setSinglePosition(int xpos, int ypos)
   xpos = galvoSafeCode(xpos);
   ypos = galvoSafeCode(ypos);
 
-  // Prepare SPI transactions for X and Y
-  spi_transaction_t t1 = {};
-  t1.length = 16;
-  t1.flags = SPI_TRANS_USE_TXDATA;
-  t1.tx_data[0] = (0b00110000 | ((galvoSafeCode(xpos) >> 8) & 0x0F));
-  t1.tx_data[1] = (galvoSafeCode(xpos) & 0xFF);
-
-  spi_transaction_t t2 = {};
-  t2.length = 16;
-  t2.flags = SPI_TRANS_USE_TXDATA;
-  t2.tx_data[0] = (0b10110000 | ((galvoSafeCode(ypos) >> 8) & 0x0F));
-  t2.tx_data[1] = (galvoSafeCode(ypos) & 0xFF);
-
-  // Set LDAC low
-  GPIO.out_w1tc = (1U << PIN_NUM_LDAC);
-
-  // Send X and Y values
-  spi_device_polling_transmit(spi, &t1); // Send X value
-  spi_device_polling_transmit(spi, &t2); // Send Y value
-
-  // Latch both channels
-  gpio_set_level((gpio_num_t)PIN_NUM_LDAC, 1);
+  sendCodes(xpos, ypos);
 
   printf("Set single position: X=%d, Y=%d\n", xpos, ypos);
 }
@@ -891,24 +898,7 @@ void SPIRenderer::renderPointCloud()
     dacXWithOffset = (dacXWithOffset < 0) ? 0 : ((dacXWithOffset > 4095) ? 4095 : dacXWithOffset);
     dacYWithOffset = (dacYWithOffset < 0) ? 0 : ((dacYWithOffset > 4095) ? 4095 : dacYWithOffset);
 
-    // Prepare SPI transactions for X and Y
-    spi_transaction_t t1 = {};
-    t1.length = 16;
-    t1.flags = SPI_TRANS_USE_TXDATA;
-    t1.tx_data[0] = (0b00110000 | ((galvoSafeCode(dacXWithOffset) >> 8) & 0x0F));
-    t1.tx_data[1] = (galvoSafeCode(dacXWithOffset) & 0xFF);
-
-    spi_transaction_t t2 = {};
-    t2.length = 16;
-    t2.flags = SPI_TRANS_USE_TXDATA;
-    t2.tx_data[0] = (0b10110000 | ((galvoSafeCode(dacYWithOffset) >> 8) & 0x0F));
-    t2.tx_data[1] = (galvoSafeCode(dacYWithOffset) & 0xFF);
-
-    // Send SPI data and latch
-    gpio_set_level((gpio_num_t)PIN_NUM_LDAC, 0);
-    spi_device_polling_transmit(spi, &t1);
-    spi_device_polling_transmit(spi, &t2);
-    gpio_set_level((gpio_num_t)PIN_NUM_LDAC, 1);
+    sendCodes(dacXWithOffset, dacYWithOffset);
 
     // Pixel trigger
     if (ENABLE_TRIG_PIXEL) {

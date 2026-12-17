@@ -122,6 +122,47 @@ DAC_SAFE_WIDTH = DAC_ZERO_CODE - volts_to_code(1.0)
 DAC_SAFE_CENTER = DAC_ZERO_CODE - DAC_SAFE_WIDTH // 2
 
 
+# --------------------------------------------------------------------------
+# Speed limits
+# --------------------------------------------------------------------------
+# The voltage window above keeps every code legal; it says nothing about how
+# fast the codes change. A full-width sweep with a big step and no dwell is a
+# near-square wave at full deflection in the kHz range -- every value inside
+# 0..5 V, the coil and driver overheating. So the sweep is held to:
+#
+# * at most GALVO_MAX_JUMP_CODES per point (~0.13 V), and
+# * at most GALVO_MAX_SLEW_CODES_PER_MS (~1 V/ms): the full 5 V travel takes
+#   at least 5 ms, so a full-width sweep tops out at a ~100 Hz triangle and a
+#   1 V sweep at ~500 Hz.
+#
+# The firmware enforces the same two numbers on every DAC word (SPIRenderer.h);
+# the plugin applies them too, so its settings say what really happens and an
+# older firmware is protected as well. Provisional, chosen conservatively
+# without the scanner's datasheet: raise both together, here and in the
+# firmware, only against its large-signal bandwidth and RMS current rating.
+GALVO_MAX_JUMP_CODES = 64
+GALVO_MAX_SLEW_CODES_PER_MS = 500
+
+
+def min_dwell_us(step: int) -> int:
+    """Shortest dwell per point that keeps a sweep of ``step`` codes within
+    the slew limit."""
+    step = max(1, int(step))
+    return -(-step * 1000 // GALVO_MAX_SLEW_CODES_PER_MS)  # ceil
+
+
+def sweep_hz(width: int, step: int, dwell_us: int) -> float:
+    """Upper bound on the triangle frequency of a snake sweep.
+
+    Counts only the dwell (or the slew minimum). The firmware's own cost per
+    point -- about half a millisecond, PINOUT.md "Scanning: the point count
+    sets the rate" -- comes on top, so the real sweep is slower.
+    """
+    points = max(1, int(width) // max(1, int(step)))
+    period_us = 2 * points * max(int(dwell_us), min_dwell_us(step), 1)
+    return 1e6 / period_us
+
+
 def open_without_reset(port: str, baudrate: int = 115200, timeout: float = 0.3):
     """Open ``port`` with DTR and RTS held low, so the ESP32-S3 does not reset.
 
@@ -321,6 +362,10 @@ class GalvoScanner:
         axis first: collapsing it makes the frame short, so every command after
         it is answered quickly.
 
+        ``step`` is capped at :data:`GALVO_MAX_JUMP_CODES` and ``dwell_us``
+        raised to :func:`min_dwell_us` -- the sweep never runs faster than the
+        scanner is allowed to, whatever is asked for.
+
         ``axis`` selects which DAC output sweeps -- ``"Y"`` (DAC B) or ``"X"``
         (DAC A). Y is the firmware's fast axis and the natural choice, but a rig
         with a single scanner has only one output wired, and it may well be the
@@ -336,13 +381,16 @@ class GalvoScanner:
         lo = self._clamp(int(center) - half)
         hi = self._clamp(int(center) + half)
         park = self._clamp(park)
+        # Speed limits (see GALVO_MAX_JUMP_CODES): smaller steps, longer dwell.
+        step = min(max(1, int(step)), GALVO_MAX_JUMP_CODES)
+        dwell_us = max(int(dwell_us), min_dwell_us(step))
 
         steps = [
             {"task": "/galvo_act", f"{slow}_MIN": park, f"{slow}_MAX": park},
             {"task": "/galvo_act", f"STEP_{slow}": 1,
              f"STEP_{fast}": max(1, int(step))},
             {"task": "/galvo_act", f"{fast}_MIN": lo, f"{fast}_MAX": hi},
-            {"task": "/galvo_act", "tPixelDwelltime": max(0, int(dwell_us)),
+            {"task": "/galvo_act", "tPixelDwelltime": dwell_us,
              "SNAKE": bool(snake)},
         ]
         ok = True
