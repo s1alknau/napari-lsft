@@ -204,10 +204,15 @@ coil. Movement was never the test; staying cold is.
    2026-12-16. No host process is needed to establish it, and closing the
    port no longer parks the mirrors at 4 V. The `galvoctl.py` hold is a
    convenience for commanding positions, not a safety measure, and never was.
-3. Signal plugs on, then 24 V, hand on the switch, 15 s.
-4. Mirror settles to centre, one click, then silence. Anything continuous is
+3. **If a script is going to run, open its serial port now** — before the
+   24 V, not after. Opening COM7 resets the S3, and the MCP4822 sits in
+   shutdown through that boot; with the drivers unpowered this costs
+   nothing, with them live it is the one window nobody has measured.
+   Keep the port open until the 24 V are off again.
+4. Signal plugs on, then 24 V, hand on the switch, 15 s.
+5. Mirror settles to centre, one click, then silence. Anything continuous is
    the servo oscillating — switch off.
-5. Touch both galvos and both drivers before commanding anything.
+6. Touch both galvos and both drivers before commanding anything.
 
 **Shutting down:** 24 V off *first*, before anything else is touched. The
 reason changed in December 2026 but the rule did not: the board now holds
