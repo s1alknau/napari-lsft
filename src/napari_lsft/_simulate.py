@@ -13,10 +13,15 @@ ESP32 and no running ImSwitch::
     rig = SimulatedRig()
     stack = acquire_stack(rig, rig, n_angles=90, auto_galvo=False)
 
-Because it renders real parallel projections of a 3D phantom, the stack it
-produces reconstructs back into that phantom -- so a round trip actually
-exercises the geometry (rotation direction, centring, axis order), not just the
-plumbing.
+Each frame is what a light sheet sees: a thin section of the rotated phantom
+through the rotation axis (not a projection -- that would be OPT). The stack
+therefore reconstructs back into the phantom, so a round trip exercises the
+geometry (rotation direction, centring, axis order), not just the plumbing.
+
+The rig can also be imperfect on purpose -- axis off the detector centre,
+axis tilted against the pixel columns, the sample wobbling against the axis
+-- so the corrections in :mod:`napari_lsft._reconstruction` can be checked
+against a known answer.
 """
 
 from __future__ import annotations
@@ -70,17 +75,38 @@ class SimulatedRig(FrameSource):
         Gaussian read noise as a fraction of the peak signal (0 = off).
     dtype : numpy dtype
         Frame dtype; the default uint16 matches a real camera.
+    sheet_sigma : float
+        Light-sheet half-thickness (Gaussian sigma) in voxels.
+    axis_offset : float
+        Rotation axis position relative to the detector centre, in pixels
+        along ``n_y_lab``.
+    axis_tilt : float
+        Change of that position per detector row (pixels per row): the axis
+        is not parallel to the pixel columns.
+    wobble : float
+        Amplitude, in voxels, of a smooth movement of the sample against the
+        axis that is *not* a rigid rotation (a worn bearing, a loose coupling).
+        It moves the sample both within the sheet and across it.
+    jitter : float
+        Random per-frame movement of the same kind, in voxels (sigma).
     """
 
     def __init__(self, n_x: int = 48, size: int = 96, noise: float = 0.01,
-                 seed: int = 0, dtype=np.uint16):
+                 seed: int = 0, dtype=np.uint16, sheet_sigma: float = 1.0,
+                 axis_offset: float = 0.0, axis_tilt: float = 0.0,
+                 wobble: float = 0.0, jitter: float = 0.0):
         self._volume = make_phantom(n_x, size, seed)
-        # Fixed full-scale reference: the brightest projection at full laser
+        self._sheet_sigma = float(sheet_sigma)
+        self._axis_offset = float(axis_offset)
+        self._axis_tilt = float(axis_tilt)
+        self._wobble = float(wobble)
+        self._jitter = float(jitter)
+        # Fixed full-scale reference: the brightest voxel at full laser
         # power. Every frame is digitised against this one constant, so
-        # projections stay on a common intensity scale across angles -- which
+        # sections stay on a common intensity scale across angles -- which
         # the reconstruction depends on. Normalising per frame would flatten
         # the angular contrast and stretch pure noise to full scale.
-        ref = float(self._volume.sum(axis=2).max())
+        ref = float(self._volume.max())
         self._ref = ref if ref > 0 else 1.0
         self._angle = 0.0
         self._laser = 0
@@ -94,15 +120,44 @@ class SimulatedRig(FrameSource):
     def open(self) -> "SimulatedRig":
         return self
 
-    def get_frame(self) -> np.ndarray:
-        """Parallel projection of the phantom at the current rotation angle."""
-        from scipy.ndimage import rotate
+    def wobble_at(self, angle_deg: float):
+        """The sample's movement against the axis at this angle, (dy, dz) in
+        voxels: smooth, at two and three times the rotation frequency, so it
+        is not something a rigid rotation could produce."""
+        t = np.radians(angle_deg)
+        return (self._wobble * np.sin(3 * t + 0.7),
+                self._wobble * np.cos(2 * t + 0.3))
 
-        # Rotate the sample in the (Y, Z) plane, then integrate along Z: the
-        # light-sheet camera sees X vs Y_lab, summing what the ray passes.
+    def get_frame(self) -> np.ndarray:
+        """Light-sheet section of the phantom at the current rotation angle."""
+        from scipy.ndimage import map_coordinates, rotate, shift
+
+        # Rotate the sample in the (Y, Z) plane about the volume centre.
         rotated = rotate(self._volume, self._angle, axes=(1, 2), reshape=False,
                          order=1, mode="constant", cval=0.0)
-        frame = rotated.sum(axis=2)
+        # Imperfect rotation: the sample also moves against the axis.
+        dy, dz = self.wobble_at(self._angle)
+        if self._jitter > 0:
+            dy += self._rng.normal(0.0, self._jitter)
+            dz += self._rng.normal(0.0, self._jitter)
+        if dy or dz:
+            rotated = shift(rotated, (0.0, dy, dz), order=1, mode="constant")
+        # The sheet: a thin Gaussian slab at the centre of Z (the plane that
+        # contains the axis), seen face-on by the camera.
+        n_z = rotated.shape[2]
+        z = np.arange(n_z) - (n_z - 1) / 2.0
+        w = np.exp(-0.5 * (z / max(self._sheet_sigma, 1e-3)) ** 2)
+        frame = rotated @ (w / w.sum())
+        # Axis not at the detector centre, and not parallel to its columns:
+        # row x shows the axis at axis_offset + axis_tilt * (x - centre).
+        if self._axis_offset or self._axis_tilt:
+            n_x, n_y = frame.shape
+            xs = np.arange(n_x)[:, None]
+            ys = np.arange(n_y)[None, :]
+            sh = self._axis_offset + self._axis_tilt * (xs - (n_x - 1) / 2.0)
+            frame = map_coordinates(
+                frame, [np.broadcast_to(xs, (n_x, n_y)), ys - sh],
+                order=1, mode="constant", cval=0.0)
 
         # Illumination: no laser, no signal. Keeps the control path honest.
         frame = frame * (self._laser / 255.0)

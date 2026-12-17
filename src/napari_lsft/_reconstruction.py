@@ -21,76 +21,293 @@ Radon transform, since we measure direct optical sections, not projections).
 """
 
 import concurrent.futures
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 import numpy as np
-from scipy.ndimage import map_coordinates, median_filter, gaussian_filter
+from scipy.ndimage import gaussian_filter, gaussian_filter1d, map_coordinates
+from scipy.ndimage import shift as nd_shift
 
 
 # ---------------------------------------------------------------------------
-# Center of rotation estimation
+# Helpers
 # ---------------------------------------------------------------------------
+
+def _angles_rad(n_angles: int, angle_start: float, angle_stop: float) -> np.ndarray:
+    """Acquisition angles: ``n_angles`` steps from start, stop excluded."""
+    return np.linspace(np.radians(angle_start), np.radians(angle_stop),
+                       n_angles, endpoint=False)
+
+
+def _subpixel_peak(c: np.ndarray) -> Tuple[float, float]:
+    """Index and height of the maximum of ``c``, refined by a parabola."""
+    k = int(np.argmax(c))
+    if 0 < k < len(c) - 1:
+        a, b, d = c[k - 1], c[k], c[k + 1]
+        den = a - 2 * b + d
+        if den < 0:
+            return k + 0.5 * (a - d) / den, float(b)
+    return float(k), float(c[k])
+
+
+def _bands(n_x: int, n_bands: int):
+    """Split the rows into up to ``n_bands`` contiguous bands."""
+    n_bands = max(1, min(int(n_bands), n_x))
+    edges = np.linspace(0, n_x, n_bands + 1).round().astype(int)
+    return [(edges[i], edges[i + 1]) for i in range(n_bands)
+            if edges[i + 1] > edges[i]]
+
+
+def _opposite_pairs(angles: np.ndarray):
+    """Index pairs (i, j) whose angles differ by 180 deg, within tolerance.
+
+    A full turn gives about n/2 pairs. A half turn (0 to 180, end excluded)
+    gives one: the first frame and the last, 180 deg minus one step apart --
+    close enough to read the axis from.
+    """
+    n = len(angles)
+    if n < 2:
+        return []
+    step = abs(angles[1] - angles[0])
+    tol = max(1.5 * step, np.radians(0.5))
+    pairs = []
+    for i in range(n):
+        d = np.abs(((angles - angles[i] - np.pi) + np.pi) % (2 * np.pi) - np.pi)
+        j = int(np.argmin(d))
+        if j > i and d[j] <= tol:
+            pairs.append((i, j))
+    return pairs
+
+
+# ---------------------------------------------------------------------------
+# Rotation axis: position and tilt
+# ---------------------------------------------------------------------------
+
+def _refine_mirror_axis(prof: np.ndarray, pairs, coarse: float,
+                        span: float = 3.0, step: float = 0.1,
+                        max_pairs: int = 60) -> float:
+    """Axis position a minimising the mismatch between each profile and its
+    opposite partner mirrored about a, searched around ``coarse``."""
+    n_y = prof.shape[1]
+    y = np.arange(n_y, dtype=np.float64)
+    use = pairs if len(pairs) <= max_pairs else \
+        [pairs[k] for k in np.linspace(0, len(pairs) - 1, max_pairs).astype(int)]
+    cands = np.arange(coarse - span, coarse + span + 1e-9, step)
+    err = np.zeros(len(cands))
+    for n, a in enumerate(cands):
+        src = 2 * a - y
+        ok = (src >= 0) & (src <= n_y - 1)
+        if ok.sum() < n_y // 4:
+            err[n] = np.inf
+            continue
+        e = 0.0
+        for i, j in use:
+            m = np.interp(src[ok], y, prof[j])
+            e += np.mean((prof[i][ok] - m) ** 2)
+        err[n] = e
+    k = int(np.argmin(err))
+    if 0 < k < len(cands) - 1 and np.isfinite(err[k - 1:k + 2]).all():
+        a_, b_, d_ = err[k - 1], err[k], err[k + 1]
+        den = a_ - 2 * b_ + d_
+        if den > 0:
+            return float(cands[k] + 0.5 * step * (a_ - d_) / den)
+    return float(cands[k])
+
+
+def estimate_rotation_axis(
+    data: np.ndarray,
+    angle_start: float = 0.0,
+    angle_stop: float = 360.0,
+    n_bands: int = 16,
+) -> Dict[str, object]:
+    """Find where the rotation axis lies on the detector, row by row.
+
+    Two frames 180 deg apart show the same plane of the sample, mirrored
+    about the axis. Within a band of rows, the mirrored profile of one frame
+    is cross-correlated with the profile of the other; the shift that matches
+    them gives the axis position, to a fraction of a pixel. All opposite pairs
+    are summed, so noise and any wobble average out. Doing it in bands along
+    the axis gives a position per band, and a straight line through them gives
+    the axis offset and its tilt against the pixel columns.
+
+    Returns a dict: ``offset`` (axis position minus ``n_y / 2``, pixels, at
+    the centre row), ``tilt`` (pixels per row), ``pairs`` (opposite pairs
+    used), ``bands`` (list of (row, position, weight)) and ``method``.
+    """
+    data = np.asarray(data, dtype=np.float32)
+    n_angles, n_x, n_y = data.shape
+    angles = _angles_rad(n_angles, angle_start, angle_stop)
+    pairs = _opposite_pairs(angles)
+    xc = (n_x - 1) / 2.0
+    if not pairs:
+        return {"offset": 0.0, "tilt": 0.0, "pairs": 0, "bands": [],
+                "method": "none: no frames 180 deg apart"}
+
+    results = []
+    for lo, hi in _bands(n_x, n_bands):
+        prof = data[:, lo:hi, :].mean(axis=1)            # (n_angles, n_y)
+        corr = np.zeros(2 * n_y - 1)
+        for i, j in pairs:
+            a = prof[i] - prof[i].mean()
+            r = prof[j][::-1] - prof[j].mean()
+            na, nr = np.linalg.norm(a), np.linalg.norm(r)
+            if na == 0 or nr == 0:
+                continue
+            # corr[lag + n_y - 1] = sum_y a(y) * r(y + lag)
+            corr += np.correlate(r, a, mode="full") / (na * nr)
+        corr /= len(pairs)
+        # Only lags that keep the axis in the middle half of the detector.
+        lags = np.arange(-(n_y - 1), n_y)
+        allowed = np.abs(lags) <= n_y // 2
+        c = np.where(allowed, corr, -np.inf)
+        k, height = _subpixel_peak(np.nan_to_num(c, neginf=-1e9))
+        s = k - (n_y - 1)                    # profile_i(y) = mirrored_j(y + s)
+        coarse = (n_y - 1 - s) / 2.0
+        # The correlation peak is biased towards zero lag for broad profiles
+        # (more overlap there), so refine by matching directly: the axis is
+        # where profile_i(y) == profile_j(2a - y) best, over the overlap.
+        axis = _refine_mirror_axis(prof, pairs, coarse)
+        results.append(((lo + hi - 1) / 2.0, axis, max(height, 0.0)))
+
+    rows = np.array([r[0] for r in results])
+    pos = np.array([r[1] for r in results])
+    w = np.array([r[2] for r in results])
+    good = w >= 0.3 * w.max() if w.max() > 0 else np.zeros_like(w, bool)
+    if good.sum() >= 3:
+        A = np.vstack([np.ones(good.sum()), rows[good] - xc]).T
+        W = np.sqrt(w[good])
+        coef, *_ = np.linalg.lstsq(A * W[:, None], pos[good] * W, rcond=None)
+        a0, tilt = float(coef[0]), float(coef[1])
+        method = f"{len(pairs)} opposite pair(s), {int(good.sum())} bands, line fit"
+    elif good.any():
+        a0, tilt = float(np.average(pos[good], weights=w[good])), 0.0
+        method = f"{len(pairs)} opposite pair(s), too few bands for a tilt"
+    else:
+        a0, tilt = n_y / 2.0, 0.0
+        method = "none: no correlation between opposite frames"
+    return {"offset": a0 - n_y / 2.0, "tilt": tilt, "pairs": len(pairs),
+            "bands": list(zip(rows.tolist(), pos.tolist(), w.tolist())),
+            "method": method}
+
 
 def estimate_center_of_rotation(
     data: np.ndarray,
     x_slice: Optional[int] = None,
+    angle_start: float = 0.0,
+    angle_stop: float = 180.0,
 ) -> float:
+    """Axis offset in pixels from the detector midpoint (at the centre row).
+
+    Kept for callers that want one number; see
+    :func:`estimate_rotation_axis` for the tilt as well. ``x_slice`` is
+    ignored -- the estimate now uses every row.
     """
-    Estimate the center of rotation (CoR) offset in detector pixels.
-
-    For a correctly centered rotation, the sinogram should be symmetric
-    about the detector midpoint. We find the shift that minimizes the
-    asymmetry between 0° and 180° projections.
-
-    Parameters
-    ----------
-    data : np.ndarray
-        Input array of shape (n_angles, n_x, n_y_lab).
-    x_slice : int, optional
-        X position to use for estimation. Defaults to middle.
-
-    Returns
-    -------
-    float
-        Center offset in pixels (positive = shift right).
-    """
-    n_angles, n_x, n_y = data.shape
-    if x_slice is None:
-        x_slice = n_x // 2
-
-    # Use the middle X slice
-    sinogram = data[:, x_slice, :]  # shape: (n_angles, n_y)
-
-    # Compare opposite angles (0° vs 180°)
-    half = n_angles // 2
-    mid_y = n_y // 2
-    max_shift = n_y // 4
-
-    best_shift = 0
-    best_error = np.inf
-
-    for shift in range(-max_shift, max_shift + 1):
-        error = 0.0
-        count = 0
-        for i in range(min(half, n_angles - half)):
-            proj_0 = sinogram[i, :]
-            proj_180 = sinogram[i + half, :]
-            # At 180° offset, the projection should be mirrored
-            proj_180_flip = proj_180[::-1]
-            rolled = np.roll(proj_180_flip, 2 * shift)
-            error += np.sum((proj_0 - rolled) ** 2)
-            count += 1
-        if count > 0:
-            error /= count
-        if error < best_error:
-            best_error = error
-            best_shift = shift
-
-    return float(best_shift)
+    return float(estimate_rotation_axis(data, angle_start, angle_stop)["offset"])
 
 
 # ---------------------------------------------------------------------------
-# Single-slice reconstruction (polar → Cartesian)
+# Wobble: the sample moving against the axis
+# ---------------------------------------------------------------------------
+
+def _frame_shift(f0: np.ndarray, f1: np.ndarray, max_lag: int) -> float:
+    """Shift s (pixels along y) such that f1(x, y) ~ f0(x, y - s).
+
+    Rows are high-pass filtered first (structure, not the broad outline,
+    carries the shift), then cross-correlated along y and summed over rows;
+    the peak is refined by a parabola.
+    """
+    def prep(f):
+        f = f - gaussian_filter1d(f, 5.0, axis=1)
+        return f - f.mean(axis=1, keepdims=True)
+    a, b = prep(f0), prep(f1)
+    n = a.shape[1]
+    A = np.fft.rfft(a, 2 * n, axis=1)
+    B = np.fft.rfft(b, 2 * n, axis=1)
+    cc = np.fft.irfft(np.conj(A) * B, 2 * n, axis=1).sum(axis=0)
+    lags = np.r_[np.arange(0, max_lag + 1), np.arange(-max_lag, 0)]
+    vals = cc[lags]
+    order = np.argsort(lags)
+    k, _ = _subpixel_peak(vals[order])
+    return float(lags[order][0] + k)
+
+
+def estimate_wobble(
+    data: np.ndarray,
+    angle_start: float,
+    angle_stop: float,
+    max_shift: Optional[int] = None,
+) -> Dict[str, object]:
+    """Per-frame in-plane shift of the sample against the rotation axis.
+
+    Neighbouring frames, one angular step apart, show almost the same plane.
+    Under a perfect rotation nothing in that plane moves sideways between
+    them -- structure at radius r stays at r, it only fades in and out as the
+    plane turns past it, an off-centre capillary included. So the sideways
+    shift between neighbours, found by cross-correlation, is the sample
+    moving against the axis. Summed up frame by frame it gives each frame's
+    displacement. Over a full turn the sum must come back to zero; what is
+    left over is drift of the estimate and is spread out linearly. The mean
+    is removed too -- that is the axis offset, found separately.
+
+    Only the in-plane part can be corrected: movement across the sheet
+    changes *which* plane is seen, and no shift brings that back.
+    """
+    data = np.asarray(data, dtype=np.float32)
+    n_angles, n_x, n_y = data.shape
+    if max_shift is None:
+        max_shift = max(3, n_y // 10)
+    steps = np.array([_frame_shift(data[i], data[i + 1], max_shift)
+                      for i in range(n_angles - 1)])
+    u = np.r_[0.0, np.cumsum(steps)]
+    span = abs(angle_stop - angle_start)
+    if abs(span - 360.0) < 1e-6 * max(1.0, span) or span >= 359.0:
+        # Closed loop: the step from the last frame back to the first is
+        # measured too, and the total must be zero.
+        close = _frame_shift(data[-1], data[0], max_shift)
+        miss = u[-1] + close
+        u = u - miss * np.arange(n_angles) / n_angles
+    else:
+        # Open scan: remove the straight-line trend (drift of the estimate).
+        t = np.arange(n_angles)
+        u = u - np.polyval(np.polyfit(t, u, 1), t)
+    u = u - u.mean()
+    u = np.clip(u, -0.1 * n_y, 0.1 * n_y)
+    rms = float(np.sqrt(np.mean(u ** 2)))
+    return {"shifts": u, "applied": True, "rms": rms,
+            "info": f"wobble rms {rms:.2f} px, peak {np.abs(u).max():.2f} px"}
+
+
+def normalize_intensity(
+    data: np.ndarray, offset: float, tilt: float, half_width: int = 3,
+) -> Tuple[np.ndarray, Dict[str, object]]:
+    """Even out laser drift and bleaching between frames.
+
+    The rotation axis itself lies in every section, so the pixels along it
+    show the same sample at every angle. Their brightness per frame is
+    scaled to the median over all frames. Skipped when there is too little
+    signal on the axis to trust (an empty capillary centre).
+    """
+    n_angles, n_x, n_y = data.shape
+    xc = (n_x - 1) / 2.0
+    vals = np.zeros(n_angles)
+    rows = np.arange(n_x)
+    centre = np.round(n_y / 2.0 + offset + tilt * (rows - xc)).astype(int)
+    for i in range(n_angles):
+        s = [data[i, x, max(0, c - half_width):min(n_y, c + half_width + 1)]
+             for x, c in zip(rows, centre)]
+        vals[i] = np.median(np.concatenate(s))
+    ref = float(np.median(vals))
+    top = float(np.percentile(data, 99))
+    if ref <= 0.02 * top or np.any(vals <= 0):
+        return data, {"applied": False,
+                      "info": "too little signal on the axis - not normalised"}
+    gain = np.clip(ref / vals, 0.5, 2.0)
+    return (data * gain[:, None, None]).astype(np.float32), {
+        "applied": True, "gain_range": (float(gain.min()), float(gain.max())),
+        "info": f"frame gains {gain.min():.2f}..{gain.max():.2f}"}
+
+
+# ---------------------------------------------------------------------------
+# Single-slice reconstruction (polar -> Cartesian)
 # ---------------------------------------------------------------------------
 
 def reconstruct_slice(
@@ -99,6 +316,7 @@ def reconstruct_slice(
     output_size: int,
     center_offset: float = 0.0,
     interpolation_order: int = 3,
+    reverse_rotation: bool = False,
 ) -> np.ndarray:
     """
     Reconstruct one YZ cross-section from its polar sampling.
@@ -109,73 +327,74 @@ def reconstruct_slice(
         2D array of shape (n_angles, n_y_lab). Each row is the detector
         readout at one rotation angle.
     angles : np.ndarray
-        Rotation angles in radians, shape (n_angles,).
+        Rotation angles in radians, shape (n_angles,), evenly spaced.
     output_size : int
-        Size of the output square image (output_size × output_size).
+        Size of the output square image (output_size x output_size).
     center_offset : float
-        Shift of rotation center relative to detector midpoint (in pixels).
+        Axis position relative to the detector midpoint (pixels).
     interpolation_order : int
         Spline interpolation order (1=linear, 3=cubic).
+    reverse_rotation : bool
+        The stage turns the other way than positive angles assume; without
+        this the cross-section comes out mirrored.
 
-    Returns
-    -------
-    np.ndarray
-        Reconstructed YZ cross-section of shape (output_size, output_size).
+    A full turn sees every point twice, at (theta, r) and (theta + 180, -r);
+    both are averaged. A half turn sees it once; the far side of each frame
+    supplies the other half of the plane. The angle axis is closed across the
+    seam (360 back to 0, or 180 onto the mirrored first frame) so no gap
+    opens there.
     """
     n_angles, n_y = sinogram.shape
     mid_y = n_y / 2.0 + center_offset
+    # Radius the detector actually covers on both sides of the axis.
+    r_max = max(1.0, min(mid_y, n_y - 1 - mid_y))
 
-    # Maximum radius we can reconstruct
-    r_max = min(mid_y, n_y - mid_y)
+    # Fixed pixel scale, centred on the axis: the output spans n_y detector
+    # pixels whatever the axis offset, so every slice of a volume has the
+    # same scale (an off-centre or tilted axis used to magnify some slices
+    # more than others). Points the detector did not cover come out as 0.
+    coords = (np.arange(output_size) - (output_size - 1) / 2.0) * (n_y / output_size)
+    ys_grid, zs_grid = np.meshgrid(coords, coords, indexing="ij")
+    r_grid = np.sqrt(ys_grid ** 2 + zs_grid ** 2)
+    # Positive angles turn the sample as SimulatedRig does (scipy's rotate
+    # in the (Y, Z) plane); checked by reconstructing its phantom.
+    z_sign = 1.0 if reverse_rotation else -1.0
+    theta_grid = np.arctan2(z_sign * zs_grid, ys_grid) % (2 * np.pi)
 
-    # Build output Cartesian grid centered at (0, 0)
-    coords = np.linspace(-r_max, r_max, output_size)
-    ys_grid, zs_grid = np.meshgrid(coords, coords, indexing="xy")
+    step = (angles[-1] - angles[0]) / (n_angles - 1) if n_angles > 1 else np.pi
+    span = step * n_angles
+    two_pi = 2 * np.pi
 
-    # Convert Cartesian → polar
-    r_grid = np.sqrt(ys_grid**2 + zs_grid**2)
-    theta_grid = np.arctan2(zs_grid, ys_grid)  # range [-π, π]
+    def lookup(sino, theta, r):
+        idx = ((theta - angles[0]) % two_pi) / step
+        pts = np.array([idx.ravel(), (r + mid_y).ravel()])
+        return map_coordinates(sino, pts, order=interpolation_order,
+                               mode="constant", cval=0.0).reshape(theta.shape)
 
-    # Ensure theta is in [0, 2π) for consistent lookup
-    theta_grid = theta_grid % (2 * np.pi)
-
-    # Map theta to sinogram angle index
-    # angles should cover [0, π) or [0, 2π)
-    angle_range = angles[-1] - angles[0] + (angles[1] - angles[0])
-
-    if angle_range < 1.5 * np.pi:
-        # 180° data: use symmetry. For theta in [π, 2π), map to
-        # theta - π with negated r
-        mask_upper = theta_grid >= np.pi
-        theta_lookup = theta_grid.copy()
-        r_lookup = r_grid.copy()
-        theta_lookup[mask_upper] -= np.pi
-        r_lookup[mask_upper] *= -1  # negative r = opposite side
-
-        # Map theta to angle index
-        angle_idx = (theta_lookup - angles[0]) / (angles[-1] - angles[0]) * (n_angles - 1)
-        # Map r to y_lab pixel index (r can be negative now)
-        y_idx = r_lookup + mid_y
+    if span > 1.5 * np.pi:
+        # Full turn: close the angle axis (row n == row 0) and average the two
+        # views of every point.
+        sino = sinogram
+        if abs(span - two_pi) < 0.5 * step:
+            sino = np.vstack([sinogram, sinogram[:1]])
+        recon = 0.5 * (lookup(sino, theta_grid, r_grid)
+                       + lookup(sino, theta_grid + np.pi, -r_grid))
     else:
-        # 360° data: direct lookup
-        angle_idx = (theta_grid - angles[0]) / (angles[-1] - angles[0]) * (n_angles - 1)
-        y_idx = r_grid + mid_y  # r is always positive here
+        # Half turn: theta beyond 180 is the same line seen from the other
+        # side. The row at exactly 180 is the first frame mirrored about the
+        # axis; append it so the seam interpolates instead of dropping to 0.
+        sino = sinogram
+        if abs(span - np.pi) < 0.5 * step:
+            y = np.arange(n_y)
+            mirrored = np.interp(2 * mid_y - y, y, sinogram[0], left=0, right=0)
+            sino = np.vstack([sinogram, mirrored[None, :]])
+        rel = (theta_grid - angles[0]) % two_pi
+        upper = rel >= np.pi
+        theta_l = np.where(upper, theta_grid - np.pi, theta_grid)
+        r_l = np.where(upper, -r_grid, r_grid)
+        recon = lookup(sino, theta_l, r_l)
 
-    # Mask outside valid radius
-    valid_mask = r_grid <= r_max
-
-    # Interpolate from sinogram
-    coords_interp = np.array([angle_idx.ravel(), y_idx.ravel()])
-    recon_flat = map_coordinates(
-        sinogram,
-        coords_interp,
-        order=interpolation_order,
-        mode="constant",
-        cval=0.0,
-    )
-    recon = recon_flat.reshape(output_size, output_size)
-    recon[~valid_mask] = 0.0
-
+    recon[r_grid > r_max] = 0.0
     return recon
 
 
@@ -196,6 +415,11 @@ def reconstruct_volume(
     post_filter_sigma: float = 0.0,
     n_workers: int = 4,
     progress_callback=None,
+    axis_tilt: float = 0.0,
+    correct_wobble: bool = False,
+    normalize: bool = False,
+    reverse_rotation: bool = False,
+    info: Optional[dict] = None,
 ) -> np.ndarray:
     """
     Reconstruct 3D volume from rotational light-sheet data.
@@ -204,14 +428,26 @@ def reconstruct_volume(
     ----------
     data : np.ndarray
         Input data of shape (n_angles, n_x, n_y_lab).
-    angle_start : float
-        Start angle in degrees.
-    angle_stop : float
-        Stop angle in degrees (exclusive of last step).
+    angle_start, angle_stop : float
+        Scan range in degrees, stop excluded. A full turn (360) is better
+        than a half: every point is seen twice, the axis can be found from
+        many opposite pairs, and the wobble estimate has more to work with.
     center_offset : float
-        Manual center offset in pixels.
+        Manual axis offset in pixels (used when ``auto_center`` is off).
     auto_center : bool
-        If True, estimate center of rotation automatically.
+        Find the axis offset *and tilt* from the data
+        (:func:`estimate_rotation_axis`).
+    axis_tilt : float
+        Manual axis tilt, pixels per row (used when ``auto_center`` is off).
+    correct_wobble : bool
+        Shift each frame to cancel the sample's movement against the axis,
+        found from the sample outline (:func:`estimate_wobble`).
+    normalize : bool
+        Even out frame brightness using the axis line
+        (:func:`normalize_intensity`).
+    reverse_rotation : bool
+        The stage turns the other way than positive angles assume. Wrong here
+        mirrors the volume -- check once with an asymmetric sample.
     output_size : int, optional
         Output YZ slice size. Defaults to n_y_lab.
     downsample : float
@@ -226,6 +462,9 @@ def reconstruct_volume(
         Number of parallel threads.
     progress_callback : callable, optional
         Called with (current_slice, total_slices) for progress reporting.
+    info : dict, optional
+        Filled with what was found and done: axis offset and tilt, the
+        wobble and normalisation reports.
 
     Returns
     -------
@@ -249,11 +488,11 @@ def reconstruct_volume(
             f"a single frame or a reconstructed volume, pick the rotational "
             f"stack layer instead."
         )
+    report = info if info is not None else {}
 
     # Downsample if requested
     if downsample < 1.0:
         from skimage.transform import rescale
-        # Downsample spatial dimensions only
         data_ds = np.zeros(
             (n_angles, int(n_x * downsample), int(n_y * downsample)),
             dtype=np.float32,
@@ -265,38 +504,55 @@ def reconstruct_volume(
         data = data_ds
         n_angles, n_x, n_y = data.shape
         center_offset *= downsample
+    else:
+        data = data.copy()
 
-    # Rotation angles
-    angles = np.linspace(
-        np.radians(angle_start),
-        np.radians(angle_stop),
-        n_angles,
-        endpoint=False,
-    )
+    angles = _angles_rad(n_angles, angle_start, angle_stop)
 
-    # Auto-center
+    # Axis: offset and tilt.
+    offset, tilt = float(center_offset), float(axis_tilt)
     if auto_center:
-        estimated = estimate_center_of_rotation(data)
-        center_offset += estimated
+        ax = estimate_rotation_axis(data, angle_start, angle_stop)
+        offset, tilt = float(ax["offset"]), float(ax["tilt"])
+        report["axis_method"] = ax["method"]
+
+    # Wobble, then the axis once more on the corrected frames.
+    if correct_wobble:
+        wob = estimate_wobble(data, angle_start, angle_stop)
+        report["wobble"] = wob["info"]
+        if wob["applied"]:
+            for i, s in enumerate(wob["shifts"]):
+                if abs(s) > 1e-3:
+                    data[i] = nd_shift(data[i], (0.0, -s), order=1, mode="nearest")
+            report["wobble_shifts_px"] = wob["shifts"]
+            if auto_center:
+                ax = estimate_rotation_axis(data, angle_start, angle_stop)
+                offset, tilt = float(ax["offset"]), float(ax["tilt"])
+                report["axis_method"] = ax["method"] + " (after wobble)"
+
+    if normalize:
+        data, nrm = normalize_intensity(data, offset, tilt)
+        report["normalize"] = nrm["info"]
+
+    report["axis_offset_px"] = offset
+    report["axis_tilt_px_per_row"] = tilt
 
     if output_size is None:
         output_size = n_y
 
     # Pre-filter sinograms
     if pre_filter_sigma > 0:
-        for i in range(n_x):
-            for a in range(n_angles):
-                data[a, i, :] = gaussian_filter(
-                    data[a, i, :], sigma=pre_filter_sigma
-                )
+        data = gaussian_filter1d(data, pre_filter_sigma, axis=2)
 
-    # Reconstruct each X slice in parallel
+    # Reconstruct each X slice in parallel, each with its own axis position.
     volume = np.zeros((n_x, output_size, output_size), dtype=np.float32)
+    xc = (n_x - 1) / 2.0
 
     def _recon_one(ix):
         sinogram = data[:, ix, :]  # shape: (n_angles, n_y)
         return ix, reconstruct_slice(
-            sinogram, angles, output_size, center_offset, interpolation_order
+            sinogram, angles, output_size, offset + tilt * (ix - xc),
+            interpolation_order, reverse_rotation,
         )
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as executor:
