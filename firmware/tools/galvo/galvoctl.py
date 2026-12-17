@@ -10,7 +10,7 @@ them correctly was not.
     python galvoctl.py hold 0v              # park at 0 V and stay there
     python galvoctl.py steps                # staircase, paced for a meter
     python galvoctl.py toggle --volts 0.5   # audible, tangible
-    python galvoctl.py sweep --volts 1 --hz 150
+    python galvoctl.py sweep --volts 0.5 --hz 200 --shape rounded
     python galvoctl.py calibrate            # measure the code->volts line
     python galvoctl.py fit 1024:6.11 2048:4.00 3071:2.01
 
@@ -24,7 +24,8 @@ import sys
 import time
 
 try:
-    from napari_lsft._galvo import (DAC_FULL_CODE, DAC_MAX, DAC_ZERO_CODE,
+    from napari_lsft._galvo import (DAC_FULL_CODE, DAC_MAX, DAC_NEG_FULL_CODE,
+                                    DAC_ZERO_CODE, SHEET_SHAPES,
                                     GalvoNotAvailable, GalvoScanner,
                                     code_to_volts, volts_to_code)
 except ImportError:  # pragma: no cover - checkout layout hint
@@ -76,7 +77,8 @@ def cmd_status(g, args):
     state = g.status()
     for key in sorted(state):
         print(f"   {key:18} {state[key]}")
-    print(f"\n   0 V at code {DAC_ZERO_CODE}, +5 V at code {DAC_FULL_CODE}")
+    print(f"\n   +5 V at code {DAC_FULL_CODE}, 0 V at code {DAC_ZERO_CODE}, "
+          f"-5 V at code {DAC_NEG_FULL_CODE}")
 
 
 def cmd_hold(g, args):
@@ -137,27 +139,22 @@ def cmd_toggle(g, args):
 
 
 def cmd_sweep(g, args):
-    """Continuous sweep from 0 V to --volts at roughly --hz.
+    """Continuous light-sheet sweep, +/- --volts about rest, at --hz.
 
     Below about 10 Hz this is nearly silent and wants watching rather than
     listening. Above 100 Hz it hums. A steady tone whose pitch ignores --hz
-    is not the scan at all -- that is the servo oscillating.
+    is not the scan at all -- that is the servo oscillating. --shape is
+    triangle, rounded or sine; the firmware lowers --hz to what the speed
+    limit allows for that amplitude and shape, and says so.
     """
-    hi = volts_to_code(args.volts)
-    width = DAC_ZERO_CODE - hi
-    centre = (DAC_ZERO_CODE + hi) // 2
-    points = max(2, width // args.step + 1)
-    dwell = max(1, int(1e6 / (args.hz * points)))
-
-    print(f"\n{describe(DAC_ZERO_CODE)} .. {describe(hi)} on {args.axis}")
-    print(f"{points} points, {dwell} us dwell -> about "
-          f"{1e6 / (points * dwell):.0f} Hz\n")
-    ok = g.configure_sheet(center=centre, width=width, step=args.step,
-                           dwell_us=dwell, park=DAC_ZERO_CODE, axis=args.axis)
-    st = g.status()
-    print(f"  {args.axis}: {st.get(f'{args.axis}_MIN')} .. "
-          f"{st.get(f'{args.axis}_MAX')}{'' if ok else '   PARTIAL FAILURE'}")
-    g.light_sheet_on()
+    width = volts_to_code(-args.volts) - volts_to_code(args.volts)
+    g.set_sheet(center=DAC_ZERO_CODE, width=width, hz=args.hz,
+                rounding=SHEET_SHAPES[args.shape], park=DAC_ZERO_CODE,
+                axis=args.axis)
+    ok = g.light_sheet_on()
+    print(f"\n+/-{args.volts:.2f} V about rest on {args.axis}, {args.shape}, "
+          f"asked {args.hz:.0f} Hz -> runs at {g.sheet_hz} Hz"
+          f"{'' if ok else '   NOT ACKNOWLEDGED'}\n")
     try:
         for left in range(int(args.seconds), 0, -5):
             print(f"   running, {left:3d} s left", flush=True)
@@ -169,20 +166,22 @@ def cmd_sweep(g, args):
 def cmd_calibrate(g, args):
     """Walk five codes so the real code->volts line can be measured.
 
-    Do not assume code 2048 is mid-scale. On this rig the output stage is
-    unipolar: 0 V sits near the top of the range and voltage *falls* as the
-    code rises. Believing the obvious model parked the mirror at 80 % of full
-    deflection and cooked the driver over several weeks.
+    Do not assume any model -- measure. Voltage *falls* as the code rises.
+    At DAC gain 1x the output was unipolar with 0 V at code 4068, and
+    believing code 2048 was mid-scale parked the mirror at 80 % of full
+    deflection and cooked the driver over several weeks. The gain-2x
+    (bipolar) line in _galvo.py is predicted from that, and this is how it
+    gets confirmed.
 
     Read the differential voltage at the driver's signal input at each step,
     then feed the pairs to ``fit``.
     """
-    # Inside the firmware's safe window (DAC_FULL_CODE..DAC_ZERO_CODE): the
-    # firmware clamps anything outside it, so codes there would not be sent.
-    # A swapped board with a different line needs the firmware constants
-    # (GALVO_CODE_* in SPIRenderer.h) updated before this can measure it.
-    span = DAC_ZERO_CODE - DAC_FULL_CODE
-    codes = [DAC_ZERO_CODE - round(span * f) for f in (0.1, 0.3, 0.5, 0.7, 0.9)]
+    # Inside the firmware's +/-5 V window (DAC_FULL_CODE..DAC_NEG_FULL_CODE):
+    # the firmware refuses anything outside it. A swapped board with a
+    # different line needs the firmware constants (GALVO_CODE_* in
+    # SPIRenderer.h) updated before this can measure it.
+    span = DAC_NEG_FULL_CODE - DAC_FULL_CODE
+    codes = [DAC_FULL_CODE + round(span * f) for f in (0.1, 0.3, 0.5, 0.7, 0.9)]
     print(f"\n{len(codes)} codes of {args.hold:.0f} s on {args.axis}")
     print("measure '-' against '+' at the driver's signal input\n")
     for i, code in enumerate(codes, 1):
@@ -217,6 +216,9 @@ def cmd_fit(args):
           f"{'   <- not a straight line, re-measure' if resid > 0.25 else ''}")
     print(f"\n  0 V  at code {-intercept / slope:.0f}")
     print(f"  +5 V at code {(5 - intercept) / slope:.0f}")
+    print(f"  -5 V at code {(-5 - intercept) / slope:.0f}")
+    print("\nfor firmware/galvo/src/SPIRenderer.h: GALVO_CODE_ZERO_V, "
+          "GALVO_CODE_POS_5V, GALVO_CODE_NEG_5V = the three codes above")
     print("\nfor napari_lsft/_galvo.py:")
     print(f"  DAC_V_AT_CODE_0 = {intercept:.3f}")
     print(f"  DAC_V_PER_CODE  = {slope:.7f}")
@@ -250,9 +252,11 @@ def main(argv=None):
     q.add_argument("--hold", type=float, default=2.0)
 
     q = sub.add_parser("sweep", help="continuous sweep")
-    q.add_argument("--volts", type=float, default=1.0)
-    q.add_argument("--hz", type=float, default=150.0)
-    q.add_argument("--step", type=int, default=8)
+    q.add_argument("--volts", type=float, default=0.5,
+                   help="half-amplitude, volts about rest (default 0.5)")
+    q.add_argument("--hz", type=float, default=200.0)
+    q.add_argument("--shape", choices=("triangle", "rounded", "sine"),
+                   default="rounded")
     q.add_argument("--seconds", type=float, default=15.0)
 
     q = sub.add_parser("calibrate", help="walk codes to measure the line")

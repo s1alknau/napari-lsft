@@ -11,17 +11,18 @@ Needs only pyserial, so it runs without napari or ImSwitch:
     python galvo_selftest.py --port COM7               # everything
     python galvo_selftest.py --port COM7 --staircase   # DC steps, for a meter
     python galvo_selftest.py --port COM7 --sweep       # visible sweep only
-    python galvo_selftest.py --port COM7 --park 4068   # hold one position (4068 = 0 V)
+    python galvo_selftest.py --port COM7 --park 2034   # hold one position (2034 = 0 V)
 
 ## What to measure
 
 **Staircase** is the decisive test and needs no optics. The board is put in
 SINGLE mode, which holds the mirrors at a fixed DAC code, and stepped through
-4068 / 3444 / 2820 / 2195 / 1571, i.e. 0 / 1.25 / 2.5 / 3.75 / 5 V. Put a
+786 / 1410 / 2034 / 2658 / 3282, i.e. +5 / +2.5 / 0 / -2.5 / -5 V. Put a
 multimeter on the X (and then Y) differential output and read it at each
-step: the voltage must rise monotonically from 0 V to about +5 V. This board's
-output is unipolar and inverted (V = 8.147 V - 2.0027 mV * code), and the
-firmware refuses anything above 5 V -- codes below 1571 are clamped to it.
+step: the voltage must fall monotonically from about +5 V through 0 V to
+about -5 V. Since 2026-12 the DAC runs at gain 2x and the output is bipolar
+and inverted (V = 8.147 V - 4.0054 mV * code, measured -- see PINOUT.md), and
+the firmware refuses any code outside 786..3282 (+/-5 V).
 If it does, DAC, op-amp stage and wiring are all good and anything still
 wrong is mechanical or optical.
 
@@ -47,10 +48,11 @@ except ImportError:
 DAC_MAX = 4095
 # Mirror of napari_lsft/_galvo.py and the firmware's galvoSafeCode(). This
 # script needs only pyserial, so the constants are repeated here.
-DAC_ZERO_CODE = 4068   # 0 V -- rest, the only safe park
-DAC_FULL_CODE = 1571   # +5 V -- the scanner's full rated input
+DAC_ZERO_CODE = 2034      # 0 V -- rest, the only safe park
+DAC_FULL_CODE = 786       # +5 V -- the driver's full rated input
+DAC_NEG_FULL_CODE = 3282  # -5 V
 DAC_V_AT_CODE_0 = 8.147
-DAC_V_PER_CODE = -0.0020027
+DAC_V_PER_CODE = -0.0040054   # gain 2x, confirmed 2026-12-17 (PINOUT.md)
 
 
 class Board:
@@ -115,16 +117,16 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
 
 def volts(code: int) -> str:
     """Roughly what the differential output should read at this DAC code."""
-    code = max(DAC_FULL_CODE, min(DAC_MAX, code))   # what the firmware sends
-    return f"{max(0.0, DAC_V_AT_CODE_0 + DAC_V_PER_CODE * code):+6.2f} V"
+    code = max(DAC_FULL_CODE, min(DAC_NEG_FULL_CODE, code))  # +/-5 V window
+    return f"{DAC_V_AT_CODE_0 + DAC_V_PER_CODE * code:+6.2f} V"
 
 
 def staircase(board: Board, axis: str, dwell: float, results: list):
     print(f"\n--- {axis} staircase: put the meter on the {axis} output ---")
     key = "X_POS" if axis == "X" else "Y_POS"
     other = "Y_POS" if axis == "X" else "X_POS"
-    span = DAC_ZERO_CODE - DAC_FULL_CODE
-    for code in (DAC_ZERO_CODE - round(span * f) for f in (0, .25, .5, .75, 1)):
+    span = DAC_NEG_FULL_CODE - DAC_FULL_CODE
+    for code in (DAC_FULL_CODE + round(span * f) for f in (0, .25, .5, .75, 1)):
         r = board.send({"task": "/galvo_act", "SINGLE": True,
                         key: code, other: DAC_ZERO_CODE})
         ok = bool(r) and r.get("status") == "success"
@@ -163,8 +165,20 @@ def main(argv=None) -> int:
                   "'LSFT-ESP32' and lives on its own port.")
             return 1
 
+        # Same check as napari_lsft: the firmware must use this script's code
+        # mapping, or every position below means something else.
+        info = board.send({"task": "/galvo_get"}) or {}
+        want = (DAC_ZERO_CODE, DAC_FULL_CODE, DAC_NEG_FULL_CODE)
+        got = (info.get("DAC_ZERO"), info.get("DAC_POS_5V"), info.get("DAC_NEG_5V"))
+        results.append(check("firmware uses the bipolar code mapping",
+                             got == want, f"board {got}, script {want}"))
+        if got != want:
+            print("\nFlash firmware/galvo from this repository first. Sending "
+                  "positions to another mapping can drive full deflection.")
+            return 1
+
         if args.park is not None:
-            code = max(DAC_FULL_CODE, min(DAC_MAX, args.park))
+            code = max(DAC_FULL_CODE, min(DAC_NEG_FULL_CODE, args.park))
             r = board.send({"task": "/galvo_act", "SINGLE": True,
                             "X_POS": code, "Y_POS": code})
             results.append(check(f"parked at {code}",
@@ -187,8 +201,9 @@ def main(argv=None) -> int:
                 {"task": "/galvo_act", "X_MIN": DAC_ZERO_CODE,
                  "X_MAX": DAC_ZERO_CODE},
                 {"task": "/galvo_act", "STEP_X": 1, "STEP_Y": 8},
-                {"task": "/galvo_act", "Y_MIN": DAC_FULL_CODE,
-                 "Y_MAX": DAC_ZERO_CODE},
+                # +/-2.5 V about rest: wide enough to see, half the travel.
+                {"task": "/galvo_act", "Y_MIN": (DAC_FULL_CODE + DAC_ZERO_CODE) // 2,
+                 "Y_MAX": (DAC_ZERO_CODE + DAC_NEG_FULL_CODE) // 2},
                 {"task": "/galvo_act", "tPixelDwelltime": 200, "SNAKE": True},
                 {"task": "/galvo_act", "SINGLE": False},
             ):
@@ -203,8 +218,7 @@ def main(argv=None) -> int:
                                  f"Y {back.get('Y_MIN')}..{back.get('Y_MAX')} "
                                  f"step {back.get('STEP_Y')}"))
     finally:
-        # Leave the mirrors at rest (0 V) rather than mid-scan. Not 2048:
-        # on this board that is +4 V, 80 % deflection, held indefinitely.
+        # Leave the mirrors at rest (0 V) rather than mid-scan.
         try:
             board.send({"task": "/galvo_act", "SINGLE": True,
                         "X_POS": DAC_ZERO_CODE, "Y_POS": DAC_ZERO_CODE})
