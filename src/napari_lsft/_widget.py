@@ -30,7 +30,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from ._reconstruction import reconstruct_volume, estimate_center_of_rotation
+from ._reconstruction import estimate_rotation_axis, reconstruct_volume
 
 
 # ---------------------------------------------------------------------------
@@ -128,7 +128,7 @@ class LSFTReconstructionWidget(QWidget):
 
         self.spin_angle_stop = QDoubleSpinBox()
         self.spin_angle_stop.setRange(0, 720)
-        self.spin_angle_stop.setValue(180.0)
+        self.spin_angle_stop.setValue(360.0)
         self.spin_angle_stop.setSuffix("°")
         form_geom.addRow("Angle stop:", self.spin_angle_stop)
 
@@ -139,9 +139,49 @@ class LSFTReconstructionWidget(QWidget):
         self.spin_center_offset.setSuffix(" px")
         form_geom.addRow("Center offset:", self.spin_center_offset)
 
-        self.chk_auto_center = QCheckBox("Auto-detect center of rotation")
+        self.spin_axis_tilt = QDoubleSpinBox()
+        self.spin_axis_tilt.setRange(-1.0, 1.0)
+        self.spin_axis_tilt.setDecimals(4)
+        self.spin_axis_tilt.setSingleStep(0.001)
+        self.spin_axis_tilt.setValue(0.0)
+        self.spin_axis_tilt.setSuffix(" px/row")
+        self.spin_axis_tilt.setToolTip(
+            "How far the axis moves sideways per detector row: the capillary "
+            "is not parallel to the pixel columns. Used when auto-detect is off.")
+        form_geom.addRow("Axis tilt:", self.spin_axis_tilt)
+
+        self.chk_auto_center = QCheckBox("Auto-detect axis position and tilt")
         self.chk_auto_center.setChecked(True)
+        self.chk_auto_center.setToolTip(
+            "Compares frames 180 deg apart (mirror images about the axis) band "
+            "by band along the capillary: gives the axis position to a "
+            "fraction of a pixel and its tilt. A full 360 deg scan has many "
+            "such pairs; a 180 deg scan has one (first and last frame).")
         form_geom.addRow(self.chk_auto_center)
+
+        self.chk_wobble = QCheckBox("Correct wobble (sample moving against the axis)")
+        self.chk_wobble.setChecked(True)
+        self.chk_wobble.setToolTip(
+            "Neighbouring frames show almost the same plane; under a perfect "
+            "rotation nothing in it moves sideways between them. The sideways "
+            "shift that is found anyway is the sample wobbling, and each frame "
+            "is shifted back. Movement across the sheet cannot be corrected.")
+        form_geom.addRow(self.chk_wobble)
+
+        self.chk_normalize = QCheckBox("Even out frame brightness (laser drift, bleaching)")
+        self.chk_normalize.setChecked(False)
+        self.chk_normalize.setToolTip(
+            "Scales each frame so the sample along the rotation axis -- the "
+            "same in every frame -- is equally bright. Skipped if there is "
+            "too little signal on the axis.")
+        form_geom.addRow(self.chk_normalize)
+
+        self.chk_reverse = QCheckBox("Reverse rotation direction")
+        self.chk_reverse.setChecked(False)
+        self.chk_reverse.setToolTip(
+            "If the stage turns the other way than assumed, the volume comes "
+            "out mirrored. Check once with an asymmetric sample.")
+        form_geom.addRow(self.chk_reverse)
 
         layout.addWidget(grp_geom)
 
@@ -151,7 +191,10 @@ class LSFTReconstructionWidget(QWidget):
         grp_recon.setLayout(form_recon)
 
         self.spin_output_size = QSpinBox()
-        self.spin_output_size.setRange(32, 4096)
+        # 0 = auto (the detector width). The range used to start at 32, so
+        # "auto" could never be chosen and every slice came out 32 x 32.
+        self.spin_output_size.setRange(0, 4096)
+        self.spin_output_size.setSpecialValueText("auto")
         self.spin_output_size.setValue(0)
         self.spin_output_size.setSpecialValueText("auto")
         form_recon.addRow("Output size:", self.spin_output_size)
@@ -281,9 +324,12 @@ class LSFTReconstructionWidget(QWidget):
         data = self._get_input_data()
         if data is None:
             return
-        offset = estimate_center_of_rotation(data)
-        self.spin_center_offset.setValue(offset)
-        show_info(f"Estimated center offset: {offset:.1f} px")
+        ax = estimate_rotation_axis(data, self.spin_angle_start.value(),
+                                    self.spin_angle_stop.value())
+        self.spin_center_offset.setValue(ax["offset"])
+        self.spin_axis_tilt.setValue(ax["tilt"])
+        show_info(f"Axis offset {ax['offset']:+.2f} px, tilt "
+                  f"{ax['tilt']:+.4f} px/row ({ax['method']})")
 
     # ---- Reconstruction ----
 
@@ -312,7 +358,13 @@ class LSFTReconstructionWidget(QWidget):
             pre_filter_sigma=self.spin_pre_sigma.value(),
             post_filter_sigma=self.spin_post_sigma.value(),
             n_workers=self.spin_workers.value(),
+            axis_tilt=self.spin_axis_tilt.value(),
+            correct_wobble=self.chk_wobble.isChecked(),
+            normalize=self.chk_normalize.isChecked(),
+            reverse_rotation=self.chk_reverse.isChecked(),
         )
+        self._recon_info = {}
+        params["info"] = self._recon_info
 
         self.progress_bar.setVisible(True)
         self.progress_bar.setValue(0)
@@ -344,9 +396,19 @@ class LSFTReconstructionWidget(QWidget):
         if self.viewer.dims.ndisplay != 3:
             self.viewer.dims.ndisplay = 3
 
+        info = getattr(self, "_recon_info", {}) or {}
+        extra = ""
+        if "axis_offset_px" in info:
+            extra = (f"; axis {info['axis_offset_px']:+.2f} px, tilt "
+                     f"{info['axis_tilt_px_per_row']:+.4f} px/row")
+        if info.get("wobble"):
+            extra += f"; {info['wobble']}"
+        if info.get("normalize"):
+            extra += f"; {info['normalize']}"
         show_info(
             f"Reconstruction complete: {volume.shape} "
             f"(X={volume.shape[0]}, Y={volume.shape[1]}, Z={volume.shape[2]})"
+            + extra
         )
 
     def _on_error(self, msg):
