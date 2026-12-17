@@ -43,7 +43,8 @@ from ._galvo import (DAC_CODE_MAX, DAC_CODE_MIN, DAC_FULL_CODE,
                      DAC_SAFE_WIDTH, DAC_V_PER_CODE, DAC_ZERO_CODE,
                      GALVO_MAX_JUMP_CODES,
                      GALVO_MAX_SLEW_CODES_PER_MS, GalvoNotAvailable,
-                     min_dwell_us, sweep_hz,
+                     OPTICS_CLEAR_DEG_MECH, min_dwell_us,
+                     sheet_geometry, sweep_hz,
                      GalvoScanner, code_to_volts)
 from ._hardware import ESP32Controller, ESP32NotAvailable
 from ._reconstruction import reconstruct_volume
@@ -299,8 +300,9 @@ class LSFTControlWidget(QWidget):
         self.spin_sheet_width.setRange(0, DAC_MAX_WIDTH)
         self.spin_sheet_width.setValue(DAC_SAFE_WIDTH)
         self.spin_sheet_width.setToolTip(
-            "Starts at 1 V (+/-0.5 V about rest), a tenth of the full "
-            "+/-5 V span. Widen it "
+            "Full sweep in DAC codes (about 4 mV each; the 'Sheet' line "
+            "below shows it as angle and mm). Starts at 1 V (+/-0.5 V "
+            "about rest), a tenth of the full +/-5 V span. Widen it "
             "deliberately and watch the temperature -- full deflection "
             "is maximum coil current, held continuously.")
         form.addRow("Sheet width:", self.spin_sheet_width)
@@ -354,6 +356,24 @@ class LSFTControlWidget(QWidget):
             "Which output sweeps to form the sheet. The other is held at "
             "the parked position above.")
         form.addRow("Sweep axis:", self.combo_sheet_axis)
+        # The sweep in terms that mean something at the sample: mirror angle
+        # and sheet length / position in mm. Nominal driver scaling and the
+        # Stand 6 raytrace -- see sheet_geometry() in _galvo.py.
+        self.lbl_sheet_geom = QLabel("")
+        self.lbl_sheet_geom.setWordWrap(True)
+        self.lbl_sheet_geom.setToolTip(
+            "From the driver's nominal scaling (+/-5 V = +/-10 deg mechanical, "
+            "not measured here) and the Stand 6 raytrace (0.87 / 0.86 mm of "
+            "sheet travel per mechanical degree). Loss-free up to "
+            f"+/-{OPTICS_CLEAR_DEG_MECH['X']:.0f} deg (X) and "
+            f"+/-{OPTICS_CLEAR_DEG_MECH['Y']:.0f} deg (Y) mechanical; beyond "
+            "that the focus lens clips the beam.")
+        form.addRow("Sheet:", self.lbl_sheet_geom)
+        self.spin_sheet_center.valueChanged.connect(self._update_sheet_geometry)
+        self.spin_sheet_width.valueChanged.connect(self._update_sheet_geometry)
+        self.combo_sheet_axis.currentIndexChanged.connect(
+            self._update_sheet_geometry)
+        self._update_sheet_geometry()
         row_g = QHBoxLayout()
         b_g_on = QPushButton("Light sheet ON"); b_g_on.clicked.connect(self._galvo_on)
         b_g_off = QPushButton("Light sheet OFF"); b_g_off.clicked.connect(self._galvo_off)
@@ -485,6 +505,25 @@ class LSFTControlWidget(QWidget):
                       self.spin_sheet_dwell.value())
         # An upper bound: the firmware's own time per point comes on top.
         self.lbl_sweep_hz.setText(f"at most {hz:.0f} Hz (triangle)")
+
+    def _update_sheet_geometry(self, *_):
+        """Show the sweep as mirror angle and as sheet length in mm."""
+        axis = self.combo_sheet_axis.currentData()
+        g = sheet_geometry(self.spin_sheet_center.value(),
+                           self.spin_sheet_width.value(), axis)
+        where = "Y" if axis == "X" else "Z"
+        text = (f"&plusmn;{g['half_volts']:.2f} V = "
+                f"&plusmn;{g['half_deg_mech']:.1f}&deg; mech "
+                f"(&plusmn;{g['half_deg_opt']:.1f}&deg; opt) &rarr; "
+                f"<b>{g['length_mm']:.2f} mm</b> long in {where}")
+        if abs(g["centre_mm"]) >= 0.005:
+            text += f", centre {g['centre_mm']:+.2f} mm off rest"
+        if not g["clear"]:
+            text += (f"<br><font color='#d08000'>edge at "
+                     f"{g['edge_deg_mech']:.1f}&deg; mech: beyond the "
+                     f"loss-free range of the optics, the sheet edge is "
+                     f"clipped</font>")
+        self.lbl_sheet_geom.setText(text)
 
     def _sheet_kwargs(self) -> dict:
         return dict(

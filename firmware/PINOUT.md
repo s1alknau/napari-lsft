@@ -268,8 +268,12 @@ the first red driver.
 | Position signal | 0.33 V/° |
 | Operating temperature | 0…45 °C |
 
-With ±5 V = ±20° optical, 1 V is about 4° optical — the optics pass ±4°
-(CAD `LIESMICH.md`, Stand 6), i.e. about ±1 V. The 700 mA in section 7 comes
+With ±5 V = ±20° optical = ±10° mechanical, 1 V is 2° mechanical (nominal,
+not measured here). The Stand 6 raytrace (`LSFT_inventor/optik/ERGEBNIS.md`)
+gives the sheet 0.87 mm (galvo 1, X) / 0.86 mm (galvo 2, Y) of travel per
+*mechanical* degree, loss-free to ±3° / ±4° mechanical — about ±1.5 V / ±2 V.
+So 1 V ≈ 1.7 mm of sheet travel; the plugin shows this next to the sweep
+settings (`sheet_geometry()` in `_galvo.py`). The 700 mA in section 7 comes
 from an earlier manual; it is the stricter figure and stays the limit.
 
 ### Signal

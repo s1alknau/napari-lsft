@@ -132,8 +132,8 @@ DAC_CENTER = DAC_ZERO_CODE
 DAC_MAX_WIDTH = DAC_CODE_MAX - DAC_CODE_MIN
 
 #: What the GUI starts with: 1 V wide, +/-0.5 V about rest -- a tenth of the
-#: full +/-5 V span, about +/-2 deg optical at the factory scaling (the optics
-#: pass +/-4 deg).
+#: full +/-5 V span, +/-1 deg mechanical at the factory scaling, a sheet about
+#: 1.7 mm long (see sheet_geometry()).
 #:
 #: Full deflection is the worst case the rig can produce -- maximum coil
 #: current, maximum dissipation everywhere in the motor path -- and one
@@ -145,6 +145,55 @@ DAC_SAFE_WIDTH = volts_to_code(-0.5) - volts_to_code(0.5)
 
 #: The default sweep is centred on the rest position.
 DAC_SAFE_CENTER = DAC_ZERO_CODE
+
+
+# --------------------------------------------------------------------------
+# Scan geometry: volts -> mirror angle -> sheet position in the sample
+# --------------------------------------------------------------------------
+# Mirror angle per volt. The 40K-HT driver ships scaled to +/-20 deg optical
+# at +/-5 V, i.e. +/-10 deg mechanical: 2 deg mechanical per volt. NOMINAL --
+# the seller's figure, not measured on this rig; the driver's gain trimmer
+# changes it. Measure it (spot travel on a screen at a known distance) and
+# replace this number if the sheet length matters.
+SCANNER_DEG_MECH_PER_VOLT = 2.0
+
+#: Sheet travel in the sample per degree of *mechanical* mirror rotation,
+#: from the Stand 6 raytrace (LSFT_inventor/optik/ERGEBNIS.md): AC127-025-A
+#: focus lens, 25 mm * tan(2 deg). X (DAC A, galvo 1, lower mirror) moves the
+#: sheet in Y, Y (DAC B, galvo 2, upper mirror) moves it in Z.
+SHEET_MM_PER_DEG_MECH = {"X": 0.87, "Y": 0.86}
+
+#: Mechanical half-angle up to which the beam clears the focus lens without
+#: loss (same raytrace): galvo 1 to +/-3 deg (81 % at 4, 50 % at 5), galvo 2 to
+#: +/-4 deg. Beyond it the sheet edge is clipped, not the scanner harmed.
+OPTICS_CLEAR_DEG_MECH = {"X": 3.0, "Y": 4.0}
+
+
+def sheet_geometry(center: int, width: int, axis: str = "Y") -> Dict[str, float]:
+    """What a sweep means at the mirror and in the sample.
+
+    Returns the half-amplitude in volts and in degrees (mechanical and
+    optical), the sheet's full length and the centre's offset from rest in
+    mm, and whether the edges stay inside the optics' loss-free range. Based
+    on SCANNER_DEG_MECH_PER_VOLT (nominal) and the raytrace -- a readout, not
+    a measurement.
+    """
+    axis = "X" if str(axis).upper().startswith("X") else "Y"
+    half_v = abs(DAC_V_PER_CODE) * int(width) / 2
+    centre_v = code_to_volts(int(center))
+    half_deg = half_v * SCANNER_DEG_MECH_PER_VOLT
+    centre_deg = centre_v * SCANNER_DEG_MECH_PER_VOLT
+    mm_per_deg = SHEET_MM_PER_DEG_MECH[axis]
+    edge_deg = abs(centre_deg) + half_deg
+    return {
+        "half_volts": half_v,
+        "half_deg_mech": half_deg,
+        "half_deg_opt": 2 * half_deg,
+        "length_mm": 2 * half_deg * mm_per_deg,
+        "centre_mm": centre_deg * mm_per_deg,
+        "edge_deg_mech": edge_deg,
+        "clear": edge_deg <= OPTICS_CLEAR_DEG_MECH[axis],
+    }
 
 
 # --------------------------------------------------------------------------
