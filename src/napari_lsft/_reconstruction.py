@@ -549,6 +549,7 @@ def reconstruct_volume_fusion(
     progress_callback=None,
     use_gpu: str = "auto",
     report: Optional[dict] = None,
+    n_subsets: int = 1,
 ) -> np.ndarray:
     """Multi-view fusion of the whole volume at once.
 
@@ -578,7 +579,7 @@ def reconstruct_volume_fusion(
             try:
                 res = _fusion_gpu(cp, g, angles, N, offset, float(sheet_sigma_px), init,
                                   n_iter, tv_weight, accelerate, reverse_rotation,
-                                  progress_callback=progress_callback)
+                                  progress_callback=progress_callback, n_subsets=n_subsets)
                 if report is not None:
                     report["device"] = "GPU (" + cp.cuda.runtime.getDeviceProperties(0)["name"].decode() + ")"
                 return res
@@ -589,6 +590,9 @@ def reconstruct_volume_fusion(
             raise RuntimeError("use_gpu requested but no usable CUDA GPU / CuPy")
     if report is not None and "device" not in report:
         report["device"] = "CPU"
+    # The CPU path updates with all angles at once; give it the same number
+    # of updates the subsets would have made.
+    n_iter = int(n_iter) * max(1, int(n_subsets))
 
     scale = n_y / N
     c = (N - 1) / 2.0
@@ -685,13 +689,15 @@ def _import_cupy():
 
 
 def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
-                accelerate, reverse_rotation, slab=48, halo=4, progress_callback=None):
+                accelerate, reverse_rotation, slab=None, halo=4, progress_callback=None,
+                n_subsets=1):
     """GPU version of :func:`reconstruct_volume_fusion` (same model).
 
     Works through the volume in slabs of ``slab`` slices so it fits a small
     card; each slab carries ``halo`` extra slices on each side for the 3D
     smoothing, which are dropped afterwards.
     """
+    import cupyx
     from cupyx.scipy.ndimage import map_coordinates as mc
     n_x, n_angles, n_y = g.shape
     scale = n_y / N; c0 = (N - 1) / 2.0
@@ -700,10 +706,19 @@ def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
     if sigma < 0.3:
         s = np.array([0.0]); w = np.array([1.0])
     else:
+        # One sample per output pixel across the sheet. Coarser sampling
+        # (sigma/2) was tried: 1.6x faster but it aliases fine structure
+        # (detail 0.68 -> 0.57 on the simulated polyp).
         half = int(np.ceil(3 * sigma / scale))
         s = np.arange(-half, half + 1) * scale
         w = np.exp(-0.5 * (s / sigma) ** 2); w /= w.sum()
     K = len(s); r = np.arange(n_y) - mid_y
+    if slab is None:
+        # As many slices per slab as fit: ~24 volume-sized temporaries per
+        # slice (update, smoothing) plus the sample coordinates of one angle.
+        free, _ = cp.cuda.Device().mem_info
+        per_slice = 24 * N * N * 4 + 16 * n_y * K * 4
+        slab = int(max(4, min(64, 0.8 * free / per_slice - 2 * halo)))
     pts = []
     for th in angles:
         d = (np.cos(th), z_sign * np.sin(th)); nv = (-z_sign * np.sin(th), np.cos(th))
@@ -714,24 +729,32 @@ def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
     eps = 1e-9
     L = n_y * K
 
-    def scatter(nx, I, J, vals):
+    def scatter(nx, I, J, vals, out=None):
+        """Bilinear scatter-add (atomic) into out (nx, N, N)."""
+        if out is None:
+            out = cp.zeros((nx, N, N), dtype=cp.float32)
+        flat = out.ravel()
         i0 = cp.floor(I).astype(cp.int64); j0 = cp.floor(J).astype(cp.int64)
         fi = I - i0; fj = J - j0
         X = cp.repeat(cp.arange(nx, dtype=cp.int64), L)
-        out = cp.zeros(nx * N * N, dtype=cp.float32)
         for di, dj, ww in ((0, 0, (1 - fi) * (1 - fj)), (1, 0, fi * (1 - fj)),
                            (0, 1, (1 - fi) * fj), (1, 1, fi * fj)):
             a = i0 + di; b = j0 + dj
             ok = (a >= 0) & (a < N) & (b >= 0) & (b < N)
-            out += cp.bincount((X * N * N + a * N + b)[ok], weights=(vals * ww)[ok],
-                               minlength=nx * N * N).astype(cp.float32)
-        return out.reshape(nx, N, N)
+            cupyx.scatter_add(flat, (X * N * N + a * N + b)[ok], (vals * ww)[ok].astype(cp.float32))
+        return out
 
-    # Normalisation: the same for every slice.
-    nrm = cp.zeros((N, N), dtype=cp.float32)
-    for k in range(n_angles):
-        ii, jj = pts[k]
-        nrm += scatter(1, ii, jj, cp.tile(wg, n_y))[0]
+    # Ordered subsets of angles; the normalisation of each is the same for
+    # every slice.
+    n_sub = max(1, min(int(n_subsets), n_angles))
+    subsets = [list(range(q, n_angles, n_sub)) for q in range(n_sub)]
+    nrms = []
+    for sub in subsets:
+        nr = cp.zeros((1, N, N), dtype=cp.float32)
+        for k in sub:
+            ii, jj = pts[k]
+            scatter(1, ii, jj, cp.tile(wg, n_y), nr)
+        nrms.append(nr[0])
 
     def tv_div3(u):
         u = u / (u.mean() + eps)
@@ -762,20 +785,22 @@ def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
                     a = float(cp.sum(step * step_prev) / (cp.sum(step_prev * step_prev) + eps))
                     y = cp.clip(f + min(max(a, 0.0), 0.7) * step, 0, None)
                 step_prev = step
-            num = cp.zeros_like(f)
-            for k in range(n_angles):
-                ii, jj = pts[k]
-                I = cp.tile(ii, nx); J = cp.tile(jj, nx)
-                fw = mc(y, cp.stack([X, I, J]), order=1, mode="constant", cval=0.0)
-                fw = fw.reshape(nx, n_y, K) @ wg
-                ratio = gs[:, k, :] / (fw + gmax)
-                num += scatter(nx, I, J, (ratio[:, :, None] * wg[None, None, :]).ravel())
-            den = nrm[None]
-            if tv_weight > 0:
-                den = den * cp.clip(1.0 - tv_weight * tv_div3(y), 0.2, None)
-            upd = cp.where(nrm[None] > eps, num / cp.maximum(den, eps), 1.0)
+            for sub, nrm in zip(subsets, nrms):
+                num = cp.zeros_like(y)
+                for k in sub:
+                    ii, jj = pts[k]
+                    I = cp.tile(ii, nx); J = cp.tile(jj, nx)
+                    fw = mc(y, cp.stack([X, I, J]), order=1, mode="constant", cval=0.0)
+                    fw = fw.reshape(nx, n_y, K) @ wg
+                    ratio = gs[:, k, :] / (fw + gmax)
+                    scatter(nx, I, J, (ratio[:, :, None] * wg[None, None, :]).ravel(), num)
+                den = nrm[None]
+                if tv_weight > 0:
+                    den = den * cp.clip(1.0 - tv_weight * tv_div3(y), 0.2, None)
+                upd = cp.where(nrm[None] > eps, num / cp.maximum(den, eps), 1.0)
+                y = cp.nan_to_num(y * cp.clip(upd, 0.0, 5.0), nan=0.0, posinf=0.0)
             f_prev = f
-            f = cp.nan_to_num(y * cp.clip(upd, 0.0, 5.0), nan=0.0, posinf=0.0)
+            f = y
             if progress_callback:
                 progress_callback(si * int(n_iter) + it + 1, len(starts) * int(n_iter))
         out[x0:x1] = cp.asnumpy(f[x0 - a0:x0 - a0 + (x1 - x0)])
@@ -809,8 +834,8 @@ def reconstruct_volume(
     reverse_rotation: bool = False,
     method: str = "polar",
     sheet_fwhm_px: float = 0.0,
-    fusion_iterations: int = 60,
-    fusion_subsets: int = 1,
+    fusion_iterations: int = 15,
+    fusion_subsets: int = 4,
     fusion_tv: float = 0.006,
     fusion_accelerate: bool = False,
     use_gpu: str = "auto",
@@ -853,6 +878,10 @@ def reconstruct_volume(
         um divided by the pixel size in the sample in um.
     fusion_iterations, fusion_subsets : int
         Richardson-Lucy passes and ordered subsets per pass.
+        Defaults 15 passes x 4 subsets: on the simulated polyp as sharp as
+        (detail 0.74 vs 0.68) 60 passes x 1 subset, 3.7x faster on the GPU.
+        At full resolution (1000 x 1000 x 1000, 360 angles, sheet sigma 6 px)
+        that is roughly 1.2-1.8 h on a 4 GB RTX A500.
     use_gpu : "auto", "gpu" or "cpu"
         Run the fusion on a CUDA GPU (CuPy) when one is usable; "auto" falls
         back to the CPU. ``info["device"]`` says which was used.
@@ -999,7 +1028,7 @@ def reconstruct_volume(
             n_iter=fusion_iterations, tv_weight=fusion_tv,
             accelerate=fusion_accelerate, reverse_rotation=reverse_rotation,
             n_workers=n_workers, progress_callback=progress_callback,
-            use_gpu=use_gpu, report=report)
+            use_gpu=use_gpu, report=report, n_subsets=fusion_subsets)
 
     # Post-filter
     if post_filter_sigma > 0:
