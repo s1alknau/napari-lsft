@@ -176,6 +176,35 @@ class LSFTReconstructionWidget(QWidget):
             "too little signal on the axis.")
         form_geom.addRow(self.chk_normalize)
 
+        self.combo_method = QComboBox()
+        self.combo_method.addItem("Direct (fast)", "polar")
+        self.combo_method.addItem("Multi-view fusion (sharper, slow)", "fusion")
+        self.combo_method.setToolTip(
+            "Direct maps every frame as an infinitely thin section. Fusion "
+            "models the sheet thickness and combines all angles "
+            "(Richardson-Lucy): detail finer than the sheet, minutes to hours "
+            "per volume -- downsample first for a quick look.")
+        form_geom.addRow("Method:", self.combo_method)
+
+        self.spin_sheet_fwhm = QDoubleSpinBox()
+        self.spin_sheet_fwhm.setRange(0.0, 500.0)
+        self.spin_sheet_fwhm.setDecimals(1)
+        self.spin_sheet_fwhm.setValue(10.0)
+        self.spin_sheet_fwhm.setSuffix(" px")
+        self.spin_sheet_fwhm.setToolTip(
+            "Light-sheet thickness (FWHM) in camera pixels at full resolution: "
+            "sheet thickness in um / pixel size in the sample in um. "
+            "Used by multi-view fusion only.")
+        form_geom.addRow("Sheet FWHM:", self.spin_sheet_fwhm)
+
+        self.spin_fusion_iter = QSpinBox()
+        self.spin_fusion_iter.setRange(1, 200)
+        self.spin_fusion_iter.setValue(15)
+        self.spin_fusion_iter.setToolTip(
+            "Richardson-Lucy passes. More = sharper but slower and noisier; "
+            "15-30 is a good range.")
+        form_geom.addRow("Fusion passes:", self.spin_fusion_iter)
+
         self.chk_reverse = QCheckBox("Reverse rotation direction")
         self.chk_reverse.setChecked(False)
         self.chk_reverse.setToolTip(
@@ -362,6 +391,9 @@ class LSFTReconstructionWidget(QWidget):
             correct_wobble=self.chk_wobble.isChecked(),
             normalize=self.chk_normalize.isChecked(),
             reverse_rotation=self.chk_reverse.isChecked(),
+            method=self.combo_method.currentData(),
+            sheet_fwhm_px=self.spin_sheet_fwhm.value(),
+            fusion_iterations=self.spin_fusion_iter.value(),
         )
         self._recon_info = {}
         params["info"] = self._recon_info
@@ -401,6 +433,8 @@ class LSFTReconstructionWidget(QWidget):
         if "axis_offset_px" in info:
             extra = (f"; axis {info['axis_offset_px']:+.2f} px, tilt "
                      f"{info['axis_tilt_px_per_row']:+.4f} px/row")
+        if info.get("method"):
+            extra += f"; {info['method']}"
         if info.get("wobble"):
             extra += f"; {info['wobble']}"
         if info.get("normalize"):
