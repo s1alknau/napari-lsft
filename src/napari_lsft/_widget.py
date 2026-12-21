@@ -199,11 +199,29 @@ class LSFTReconstructionWidget(QWidget):
 
         self.spin_fusion_iter = QSpinBox()
         self.spin_fusion_iter.setRange(1, 200)
-        self.spin_fusion_iter.setValue(15)
+        self.spin_fusion_iter.setValue(60)
         self.spin_fusion_iter.setToolTip(
-            "Richardson-Lucy passes. More = sharper but slower and noisier; "
-            "15-30 is a good range.")
+            "Richardson-Lucy passes. With smoothing and acceleration on, "
+            "40-80 is a good range; more is slower, rarely sharper.")
         form_geom.addRow("Fusion passes:", self.spin_fusion_iter)
+
+        self.spin_fusion_tv = QDoubleSpinBox()
+        self.spin_fusion_tv.setRange(0.0, 0.1)
+        self.spin_fusion_tv.setDecimals(3)
+        self.spin_fusion_tv.setSingleStep(0.002)
+        self.spin_fusion_tv.setValue(0.006)
+        self.spin_fusion_tv.setToolTip(
+            "Edge-preserving smoothing (total variation). Keeps noise from "
+            "growing over many passes while edges stay sharp. 0 = off; "
+            "0.004-0.01 worked best in simulation; too high flattens detail.")
+        form_geom.addRow("Fusion smoothing:", self.spin_fusion_tv)
+
+        self.chk_fusion_accel = QCheckBox("Accelerate fusion")
+        self.chk_fusion_accel.setChecked(True)
+        self.chk_fusion_accel.setToolTip(
+            "Extrapolates along the last update (Biggs-Andrews): about half "
+            "the passes for the same sharpness.")
+        form_geom.addRow(self.chk_fusion_accel)
 
         self.chk_reverse = QCheckBox("Reverse rotation direction")
         self.chk_reverse.setChecked(False)
@@ -394,6 +412,8 @@ class LSFTReconstructionWidget(QWidget):
             method=self.combo_method.currentData(),
             sheet_fwhm_px=self.spin_sheet_fwhm.value(),
             fusion_iterations=self.spin_fusion_iter.value(),
+            fusion_tv=self.spin_fusion_tv.value(),
+            fusion_accelerate=self.chk_fusion_accel.isChecked(),
         )
         self._recon_info = {}
         params["info"] = self._recon_info

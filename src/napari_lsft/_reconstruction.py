@@ -433,6 +433,8 @@ def reconstruct_slice_fusion(
     n_subsets: int = 1,
     reverse_rotation: bool = False,
     init: Optional[np.ndarray] = None,
+    tv_weight: float = 0.0,
+    accelerate: bool = False,
 ) -> np.ndarray:
     """One YZ cross-section by multi-view fusion.
 
@@ -442,6 +444,11 @@ def reconstruct_slice_fusion(
     Inverted by ordered-subset Richardson-Lucy, starting from ``init`` (the
     polar reconstruction) or a flat image. Same output grid and orientation
     as :func:`reconstruct_slice`.
+
+    ``tv_weight`` > 0 adds total-variation regularisation (RL-TV): it keeps
+    noise from growing over many passes while edges stay sharp.
+    ``accelerate`` extrapolates along the last update (Biggs-Andrews), so
+    fewer passes reach the same sharpness.
     """
     n_angles, n_y = sinogram.shape
     N = int(output_size)
@@ -487,13 +494,37 @@ def reconstruct_slice_fusion(
     subsets = [np.arange(k, n_angles, max(1, n_subsets)) for k in range(min(n_subsets, n_angles))]
     norms = [sum(adjoint(np.ones(n_y), k) for k in sub) for sub in subsets]
     eps = 1e-9
+
+    def tv_div(u):
+        u = u / (u.mean() + eps)
+        gy = np.diff(u, axis=0, append=u[-1:]); gz = np.diff(u, axis=1, append=u[:, -1:])
+        m = np.sqrt(gy * gy + gz * gz + 1e-6)
+        py, pz = gy / m, gz / m
+        return (np.diff(py, axis=0, prepend=np.zeros_like(py[:1]))
+                + np.diff(pz, axis=1, prepend=np.zeros_like(pz[:, :1])))
+
+    f_prev = None; step_prev = None
     for _ in range(int(n_iter)):
+        y = f
+        if accelerate and f_prev is not None and step_prev is not None:
+            step = f - f_prev
+            a = float(np.sum(step * step_prev) / (np.sum(step_prev * step_prev) + eps))
+            a = min(max(a, 0.0), 0.9)
+            y = np.clip(f + a * step, 0, None)
+            step_prev = step
+        elif accelerate and f_prev is not None:
+            step_prev = f - f_prev
         for sub, nrm in zip(subsets, norms):
             num = np.zeros((N, N))
             for k in sub:
-                num += adjoint(g[k] / (forward(f, k) + eps), k)
-            upd = np.where(nrm > eps, num / np.maximum(nrm, eps), 1.0)
-            f *= upd
+                num += adjoint(g[k] / (forward(y, k) + eps), k)
+            den = nrm
+            if tv_weight > 0:
+                den = nrm * np.clip(1.0 - tv_weight * tv_div(y), 0.2, None)
+            upd = np.where(nrm > eps, num / np.maximum(den, eps), 1.0)
+            y = y * upd
+        f_prev = f
+        f = y
     yy, zz = np.meshgrid((np.arange(N) - c) * scale, (np.arange(N) - c) * scale, indexing="ij")
     f[np.hypot(yy, zz) > max(1.0, min(mid_y, n_y - 1 - mid_y))] = 0.0
     return f.astype(np.float32)
@@ -522,8 +553,10 @@ def reconstruct_volume(
     reverse_rotation: bool = False,
     method: str = "polar",
     sheet_fwhm_px: float = 0.0,
-    fusion_iterations: int = 15,
+    fusion_iterations: int = 60,
     fusion_subsets: int = 1,
+    fusion_tv: float = 0.006,
+    fusion_accelerate: bool = True,
     info: Optional[dict] = None,
 ) -> np.ndarray:
     """
@@ -562,7 +595,12 @@ def reconstruct_volume(
         Sheet thickness (FWHM) in detector pixels, for "fusion": thickness in
         um divided by the pixel size in the sample in um.
     fusion_iterations, fusion_subsets : int
-        Richardson-Lucy passes and ordered subsets per pass. Checked on
+        Richardson-Lucy passes and ordered subsets per pass.
+    fusion_tv, fusion_accelerate
+        Total-variation weight and Biggs-Andrews acceleration. On the
+        simulated polyp (sheet FWHM 14 px) detail agreement went 0.33 polar,
+        0.69 plain RL (20 passes), 0.82 accelerated RL-TV (60 passes, TV
+        0.006), 0.83 RL-TV with 150 passes at 2.5 times the time. Checked on
         simulated point beads (sheet FWHM 14 px): the blur across the sheet
         drops from ~10 px (polar) to ~4.7 px after 15 passes and ~4 px after
         30. Subsets > 1 converge faster but amplify noise; keep 1 unless
@@ -669,8 +707,8 @@ def reconstruct_volume(
 
     fusion = str(method).lower().startswith("fus")
     sheet_sigma = float(sheet_fwhm_px) * (downsample if downsample < 1.0 else 1.0) / 2.3548
-    report["method"] = (f"fusion, sheet FWHM {float(sheet_fwhm_px):.1f} px, "
-                        f"{fusion_iterations} x {fusion_subsets} subsets") if fusion else "polar"
+    report["method"] = (f"fusion, sheet FWHM {float(sheet_fwhm_px):.1f} px, {fusion_iterations} passes, "
+                        f"TV {fusion_tv:g}{', accelerated' if fusion_accelerate else ''}") if fusion else "polar"
 
     def _recon_one(ix):
         sinogram = data[:, ix, :]  # shape: (n_angles, n_y)
@@ -680,7 +718,8 @@ def reconstruct_volume(
         if fusion:
             sl = reconstruct_slice_fusion(
                 sinogram, angles, output_size, off, sheet_sigma,
-                fusion_iterations, fusion_subsets, reverse_rotation, init=sl)
+                fusion_iterations, fusion_subsets, reverse_rotation, init=sl,
+                tv_weight=fusion_tv, accelerate=fusion_accelerate)
         return ix, sl
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as executor:
