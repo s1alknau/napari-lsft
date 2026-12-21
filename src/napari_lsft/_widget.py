@@ -217,10 +217,10 @@ class LSFTReconstructionWidget(QWidget):
         form_geom.addRow("Fusion smoothing:", self.spin_fusion_tv)
 
         self.chk_fusion_accel = QCheckBox("Accelerate fusion")
-        self.chk_fusion_accel.setChecked(True)
+        self.chk_fusion_accel.setChecked(False)
         self.chk_fusion_accel.setToolTip(
-            "Extrapolates along the last update (Biggs-Andrews): about half "
-            "the passes for the same sharpness.")
+            "Extrapolates along the last update (Biggs-Andrews): faster, but "
+            "grainier in the simulation. Off by default.")
         form_geom.addRow(self.chk_fusion_accel)
 
         self.chk_reverse = QCheckBox("Reverse rotation direction")

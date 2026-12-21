@@ -494,6 +494,7 @@ def reconstruct_slice_fusion(
     subsets = [np.arange(k, n_angles, max(1, n_subsets)) for k in range(min(n_subsets, n_angles))]
     norms = [sum(adjoint(np.ones(n_y), k) for k in sub) for sub in subsets]
     eps = 1e-9
+    eps_g = max(float(g.max()) * 1e-6, eps)
 
     def tv_div(u):
         u = u / (u.mean() + eps)
@@ -517,16 +518,130 @@ def reconstruct_slice_fusion(
         for sub, nrm in zip(subsets, norms):
             num = np.zeros((N, N))
             for k in sub:
-                num += adjoint(g[k] / (forward(y, k) + eps), k)
+                num += adjoint(g[k] / (forward(y, k) + eps_g), k)
             den = nrm
             if tv_weight > 0:
                 den = nrm * np.clip(1.0 - tv_weight * tv_div(y), 0.2, None)
             upd = np.where(nrm > eps, num / np.maximum(den, eps), 1.0)
-            y = y * upd
+            # Bounded steps: where the model predicts ~0 but the data is not,
+            # the ratio explodes (and acceleration can feed that back).
+            y = np.nan_to_num(y * np.clip(upd, 0.0, 5.0), nan=0.0, posinf=0.0)
         f_prev = f
         f = y
     yy, zz = np.meshgrid((np.arange(N) - c) * scale, (np.arange(N) - c) * scale, indexing="ij")
     f[np.hypot(yy, zz) > max(1.0, min(mid_y, n_y - 1 - mid_y))] = 0.0
+    return f.astype(np.float32)
+
+
+def reconstruct_volume_fusion(
+    data: np.ndarray,
+    angles: np.ndarray,
+    output_size: int,
+    offset: float,
+    tilt: float,
+    sheet_sigma_px: float,
+    init: np.ndarray,
+    n_iter: int = 60,
+    tv_weight: float = 0.006,
+    accelerate: bool = True,
+    reverse_rotation: bool = False,
+    n_workers: int = 4,
+    progress_callback=None,
+) -> np.ndarray:
+    """Multi-view fusion of the whole volume at once.
+
+    Same forward model as :func:`reconstruct_slice_fusion`, but every pass
+    updates all slices together: the total-variation term is computed in 3D
+    (neighbouring slices pull each other into line instead of converging
+    separately, which left bright stripes) and the acceleration factor is one
+    number for the whole volume. The axis tilt is taken out first by shifting
+    each slice's sinogram onto the centre row's axis, so all slices share one
+    geometry.
+    """
+    data = np.asarray(data, dtype=np.float64)
+    n_angles, n_x, n_y = data.shape
+    N = int(output_size)
+    xc = (n_x - 1) / 2.0
+    # Common axis: shift every row so its axis sits where the centre row's is.
+    g = np.empty((n_x, n_angles, n_y))
+    for ix in range(n_x):
+        dx = tilt * (ix - xc)
+        sino = data[:, ix, :]
+        g[ix] = nd_shift(sino, (0.0, -dx), order=1, mode="nearest") if abs(dx) > 1e-3 else sino
+    g = np.clip(g, 0, None)
+
+    scale = n_y / N
+    c = (N - 1) / 2.0
+    mid_y = n_y / 2.0 + offset
+    z_sign = 1.0 if reverse_rotation else -1.0
+    sig = max(float(sheet_sigma_px), 0.0)
+    if sig < 0.3:
+        s = np.array([0.0]); w = np.array([1.0])
+    else:
+        half = int(np.ceil(3 * sig / scale))
+        s = np.arange(-half, half + 1) * scale
+        w = np.exp(-0.5 * (s / sig) ** 2); w /= w.sum()
+    r = np.arange(n_y) - mid_y
+    pts = []
+    for th in angles:
+        d = (np.cos(th), z_sign * np.sin(th)); nv = (-z_sign * np.sin(th), np.cos(th))
+        ii = (r[:, None] * d[0] + s[None, :] * nv[0]) / scale + c
+        jj = (r[:, None] * d[1] + s[None, :] * nv[1]) / scale + c
+        pts.append((ii.ravel(), jj.ravel(), ii.shape))
+    eps = 1e-9
+
+    def forward(f2, k):
+        ii, jj, sh = pts[k]
+        return map_coordinates(f2, [ii, jj], order=1, mode="constant", cval=0.0).reshape(sh) @ w
+
+    def adjoint(h, k):
+        ii, jj, _ = pts[k]
+        return _scatter_bilinear(N, ii, jj, (h[:, None] * w[None, :]).ravel())
+
+    nrm = sum(adjoint(np.ones(n_y), k) for k in range(n_angles))
+    gmax = max(float(g.max()) * 1e-6, eps)
+
+    def rl_factor(ix, vol):
+        f2 = vol[ix]; num = np.zeros((N, N))
+        for k in range(n_angles):
+            num += adjoint(g[ix, k] / (forward(f2, k) + gmax), k)
+        return ix, num
+
+    def tv_div3(u):
+        u = u / (u.mean() + eps)
+        gx = np.diff(u, axis=0, append=u[-1:]); gy = np.diff(u, axis=1, append=u[:, -1:])
+        gz = np.diff(u, axis=2, append=u[:, :, -1:])
+        m = np.sqrt(gx * gx + gy * gy + gz * gz + 1e-6)
+        px, py, pz = gx / m, gy / m, gz / m
+        return (np.diff(px, axis=0, prepend=np.zeros_like(px[:1]))
+                + np.diff(py, axis=1, prepend=np.zeros_like(py[:, :1]))
+                + np.diff(pz, axis=2, prepend=np.zeros_like(pz[:, :, :1])))
+
+    f = np.clip(np.asarray(init, dtype=np.float64), 0, None)
+    f += 1e-3 * max(f.mean(), eps)
+    f_prev = None; step_prev = None
+    num = np.zeros_like(f)
+    for it in range(int(n_iter)):
+        y = f
+        if accelerate and f_prev is not None:
+            step = f - f_prev
+            if step_prev is not None:
+                a = float(np.sum(step * step_prev) / (np.sum(step_prev * step_prev) + eps))
+                y = np.clip(f + min(max(a, 0.0), 0.7) * step, 0, None)
+            step_prev = step
+        with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as ex:
+            for ix, nm in ex.map(lambda i: rl_factor(i, y), range(n_x)):
+                num[ix] = nm
+        den = nrm[None, :, :]
+        if tv_weight > 0:
+            den = den * np.clip(1.0 - tv_weight * tv_div3(y), 0.2, None)
+        upd = np.where(nrm[None] > eps, num / np.maximum(den, eps), 1.0)
+        f_prev = f
+        f = np.nan_to_num(y * np.clip(upd, 0.0, 5.0), nan=0.0, posinf=0.0)
+        if progress_callback:
+            progress_callback(it + 1, int(n_iter))
+    yy, zz = np.meshgrid((np.arange(N) - c) * scale, (np.arange(N) - c) * scale, indexing="ij")
+    f[:, np.hypot(yy, zz) > max(1.0, min(mid_y, n_y - 1 - mid_y))] = 0.0
     return f.astype(np.float32)
 
 
@@ -556,7 +671,7 @@ def reconstruct_volume(
     fusion_iterations: int = 60,
     fusion_subsets: int = 1,
     fusion_tv: float = 0.006,
-    fusion_accelerate: bool = True,
+    fusion_accelerate: bool = False,
     info: Optional[dict] = None,
 ) -> np.ndarray:
     """
@@ -600,7 +715,11 @@ def reconstruct_volume(
         Total-variation weight and Biggs-Andrews acceleration. On the
         simulated polyp (sheet FWHM 14 px) detail agreement went 0.33 polar,
         0.69 plain RL (20 passes), 0.82 accelerated RL-TV (60 passes, TV
-        0.006), 0.83 RL-TV with 150 passes at 2.5 times the time. Checked on
+        0.006), 0.83 RL-TV with 150 passes at 2.5 times the time -- per slice,
+        exact axis. Over the whole volume, fused jointly in 3D (the default):
+        correlation 0.961 and detail 0.70 without acceleration, 0.961 / 0.65
+        with it (grainier); slice-by-slice RL-TV with acceleration left bright
+        stripes (detail 0.57). Hence acceleration is off by default. Checked on
         simulated point beads (sheet FWHM 14 px): the blur across the sheet
         drops from ~10 px (polar) to ~4.7 px after 15 passes and ~4 px after
         30. Subsets > 1 converge faster but amplify noise; keep 1 unless
@@ -715,11 +834,6 @@ def reconstruct_volume(
         off = offset + tilt * (ix - xc)
         sl = reconstruct_slice(sinogram, angles, output_size, off,
                                interpolation_order, reverse_rotation)
-        if fusion:
-            sl = reconstruct_slice_fusion(
-                sinogram, angles, output_size, off, sheet_sigma,
-                fusion_iterations, fusion_subsets, reverse_rotation, init=sl,
-                tv_weight=fusion_tv, accelerate=fusion_accelerate)
         return ix, sl
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as executor:
@@ -731,6 +845,15 @@ def reconstruct_volume(
             done += 1
             if progress_callback:
                 progress_callback(done, n_x)
+
+    if fusion:
+        # All slices together (3D smoothing, one acceleration factor), the
+        # polar volume as the starting point.
+        volume = reconstruct_volume_fusion(
+            data, angles, output_size, offset, tilt, sheet_sigma, volume,
+            n_iter=fusion_iterations, tv_weight=fusion_tv,
+            accelerate=fusion_accelerate, reverse_rotation=reverse_rotation,
+            n_workers=n_workers, progress_callback=progress_callback)
 
     # Post-filter
     if post_filter_sigma > 0:
