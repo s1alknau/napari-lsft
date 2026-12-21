@@ -637,7 +637,13 @@ def reconstruct_volume_fusion(
                     report["device"] = "GPU (" + cp.cuda.runtime.getDeviceProperties(0)["name"].decode() + ")"
 
                 return res
-            except Exception as e:  # noqa: BLE001 - out of GPU memory etc.: CPU
+            except Exception as e:  # noqa: BLE001 - out of GPU memory etc.
+                if use_gpu in (True, "yes", "on", "gpu"):
+                    # Chosen explicitly: say so instead of a CPU run that
+                    # drops half the model and takes hours.
+                    raise RuntimeError(
+                        f"GPU fusion failed ({type(e).__name__}: {e}). "
+                        "Choose CPU to run without the GPU.") from e
                 if report is not None:
                     report["device"] = f"CPU (GPU failed: {type(e).__name__})"
         elif use_gpu in (True, "yes", "on", "gpu"):
@@ -725,6 +731,17 @@ def reconstruct_volume_fusion(
     yy, zz = np.meshgrid((np.arange(N) - c) * scale, (np.arange(N) - c) * scale, indexing="ij")
     f[:, np.hypot(yy, zz) > max(1.0, min(mid_y, n_y - 1 - mid_y))] = 0.0
     return f.astype(np.float32)
+
+
+def gpu_name():
+    """Name of the CUDA GPU the fusion would use, or None if there is none."""
+    cp = _import_cupy()
+    if cp is None:
+        return None
+    try:
+        return cp.cuda.runtime.getDeviceProperties(0)["name"].decode()
+    except Exception:  # noqa: BLE001
+        return "CUDA GPU"
 
 
 def _import_cupy():

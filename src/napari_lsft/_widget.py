@@ -30,7 +30,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from ._reconstruction import estimate_rotation_axis, reconstruct_volume
+from ._reconstruction import estimate_rotation_axis, gpu_name, reconstruct_volume
 
 
 # ---------------------------------------------------------------------------
@@ -224,13 +224,24 @@ class LSFTReconstructionWidget(QWidget):
             "grainier in the simulation. Off by default.")
         form_geom.addRow(self.chk_fusion_accel)
 
-        self.chk_gpu = QCheckBox("Use the GPU for fusion if available")
-        self.chk_gpu.setChecked(True)
-        self.chk_gpu.setToolTip(
-            "Runs the multi-view fusion on an NVIDIA GPU (CuPy). About 7 times "
-            "faster on the RTX A500 in simulation; falls back to the CPU if no "
-            "GPU can be used.")
-        form_geom.addRow(self.chk_gpu)
+        self.combo_device = QComboBox()
+        self.combo_device.addItem("GPU", "gpu")
+        self.combo_device.addItem("CPU", "cpu")
+        self._gpu_name = gpu_name()
+        if self._gpu_name:
+            self.combo_device.setItemText(0, f"GPU ({self._gpu_name})")
+            self.combo_device.setToolTip(
+                "Where the multi-view fusion runs. GPU: about 7 times faster "
+                "and models objective blur, tissue attenuation, sheet shape, "
+                "view refinement and Hessian smoothing. CPU: sheet thickness, "
+                "background and TV smoothing only.")
+        else:
+            self.combo_device.model().item(0).setEnabled(False)
+            self.combo_device.setCurrentIndex(1)
+            self.combo_device.setToolTip(
+                "No usable CUDA GPU (or CuPy not installed): the fusion runs on "
+                "the CPU, without the GPU-only parts of the model.")
+        form_geom.addRow("Fusion runs on:", self.combo_device)
 
         # Detection optics and tissue loss in the fusion model (GPU only).
         self.spin_det_blur = QDoubleSpinBox()
@@ -332,6 +343,13 @@ class LSFTReconstructionWidget(QWidget):
             "If the stage turns the other way than assumed, the volume comes "
             "out mirrored. Check once with an asymmetric sample.")
         form_geom.addRow(self.chk_reverse)
+
+        self._gpu_only = [self.spin_det_blur, self.spin_det_na, self.spin_atten,
+                          self.chk_sheet_high, self.chk_cam_flip, self.chk_atten_auto,
+                          self.chk_register, self.spin_rayleigh, self.spin_waist,
+                          self.combo_reg]
+        self.combo_device.currentIndexChanged.connect(self._update_device_controls)
+        self._update_device_controls()
 
         layout.addWidget(grp_geom)
 
@@ -518,7 +536,7 @@ class LSFTReconstructionWidget(QWidget):
             fusion_subsets=8,
             fusion_tv=self.spin_fusion_tv.value(),
             fusion_accelerate=self.chk_fusion_accel.isChecked(),
-            use_gpu="auto" if self.chk_gpu.isChecked() else "cpu",
+            use_gpu=self.combo_device.currentData(),
             det_blur_px=self.spin_det_blur.value(),
             det_na=self.spin_det_na.value(),
             attenuation=("auto" if self.chk_atten_auto.isChecked()
@@ -543,6 +561,14 @@ class LSFTReconstructionWidget(QWidget):
         self._worker.finished.connect(self._on_finished)
         self._worker.error.connect(self._on_error)
         self._worker.start()
+
+    def _update_device_controls(self, *_):
+        """Grey out the parts of the fusion model only the GPU path has."""
+        on_gpu = self.combo_device.currentData() == "gpu"
+        for w in self._gpu_only:
+            w.setEnabled(on_gpu)
+        if not on_gpu:
+            self.combo_reg.setCurrentText("tv")
 
     def _on_progress(self, current, total):
         self.progress_bar.setMaximum(total)
