@@ -223,6 +223,14 @@ class LSFTReconstructionWidget(QWidget):
             "grainier in the simulation. Off by default.")
         form_geom.addRow(self.chk_fusion_accel)
 
+        self.chk_gpu = QCheckBox("Use the GPU for fusion if available")
+        self.chk_gpu.setChecked(True)
+        self.chk_gpu.setToolTip(
+            "Runs the multi-view fusion on an NVIDIA GPU (CuPy). About 7 times "
+            "faster on the RTX A500 in simulation; falls back to the CPU if no "
+            "GPU can be used.")
+        form_geom.addRow(self.chk_gpu)
+
         self.chk_reverse = QCheckBox("Reverse rotation direction")
         self.chk_reverse.setChecked(False)
         self.chk_reverse.setToolTip(
@@ -414,6 +422,7 @@ class LSFTReconstructionWidget(QWidget):
             fusion_iterations=self.spin_fusion_iter.value(),
             fusion_tv=self.spin_fusion_tv.value(),
             fusion_accelerate=self.chk_fusion_accel.isChecked(),
+            use_gpu="auto" if self.chk_gpu.isChecked() else "cpu",
         )
         self._recon_info = {}
         params["info"] = self._recon_info
@@ -455,6 +464,8 @@ class LSFTReconstructionWidget(QWidget):
                      f"{info['axis_tilt_px_per_row']:+.4f} px/row")
         if info.get("method"):
             extra += f"; {info['method']}"
+        if info.get("device"):
+            extra += f" on {info['device']}"
         if info.get("wobble"):
             extra += f"; {info['wobble']}"
         if info.get("normalize"):
