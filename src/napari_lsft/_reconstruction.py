@@ -118,6 +118,7 @@ def estimate_rotation_axis(
     angle_start: float = 0.0,
     angle_stop: float = 360.0,
     n_bands: int = 16,
+    flatten_px: float = 3.0,
 ) -> Dict[str, object]:
     """Find where the rotation axis lies on the detector, row by row.
 
@@ -128,6 +129,13 @@ def estimate_rotation_axis(
     are summed, so noise and any wobble average out. Doing it in bands along
     the axis gives a position per band, and a straight line through them gives
     the axis offset and its tilt against the pixel columns.
+
+    In tissue that absorbs or scatters, opposite frames are *not* mirror
+    images in brightness: the sheet comes in from the same side of the
+    detector in both, so one frame shows the plane bright on the left, the
+    other bright on the right. Each profile is therefore divided by its own
+    smooth envelope (Gaussian, ``flatten_px``) first, so the structure is
+    matched and the slow brightness change is not (0 = off).
 
     Returns a dict: ``offset`` (axis position minus ``n_y / 2``, pixels, at
     the centre row), ``tilt`` (pixels per row), ``pairs`` (opposite pairs
@@ -145,6 +153,10 @@ def estimate_rotation_axis(
     results = []
     for lo, hi in _bands(n_x, n_bands):
         prof = data[:, lo:hi, :].mean(axis=1)            # (n_angles, n_y)
+        if flatten_px > 0:
+            from scipy.ndimage import gaussian_filter1d
+            env = gaussian_filter1d(prof, flatten_px, axis=1, mode="constant")
+            prof = prof / (env + 0.1 * max(float(prof.max()), 1e-12))
         corr = np.zeros(2 * n_y - 1)
         for i, j in pairs:
             a = prof[i] - prof[i].mean()
@@ -550,6 +562,11 @@ def reconstruct_volume_fusion(
     use_gpu: str = "auto",
     report: Optional[dict] = None,
     n_subsets: int = 1,
+    det_blur_px: float = 0.0,
+    det_na: float = 0.0,
+    attenuation: float = 0.0,
+    sheet_from_high: bool = False,
+    camera_flip: bool = False,
 ) -> np.ndarray:
     """Multi-view fusion of the whole volume at once.
 
@@ -579,7 +596,9 @@ def reconstruct_volume_fusion(
             try:
                 res = _fusion_gpu(cp, g, angles, N, offset, float(sheet_sigma_px), init,
                                   n_iter, tv_weight, accelerate, reverse_rotation,
-                                  progress_callback=progress_callback, n_subsets=n_subsets)
+                                  progress_callback=progress_callback, n_subsets=n_subsets,
+                                  det_blur=det_blur_px, det_na=det_na, mu=attenuation,
+                                  sheet_from_high=sheet_from_high, camera_flip=camera_flip)
                 if report is not None:
                     report["device"] = "GPU (" + cp.cuda.runtime.getDeviceProperties(0)["name"].decode() + ")"
                 return res
@@ -590,6 +609,8 @@ def reconstruct_volume_fusion(
             raise RuntimeError("use_gpu requested but no usable CUDA GPU / CuPy")
     if report is not None and "device" not in report:
         report["device"] = "CPU"
+    if report is not None and (det_blur_px > 0 or det_na > 0 or attenuation > 0):
+        report["device"] += "; detection blur / attenuation need the GPU, not modelled"
     # The CPU path updates with all angles at once; give it the same number
     # of updates the subsets would have made.
     n_iter = int(n_iter) * max(1, int(n_subsets))
@@ -690,14 +711,21 @@ def _import_cupy():
 
 def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
                 accelerate, reverse_rotation, slab=None, halo=4, progress_callback=None,
-                n_subsets=1):
+                n_subsets=1, det_blur=0.0, det_na=0.0, mu=0.0,
+                sheet_from_high=False, camera_flip=False):
     """GPU version of :func:`reconstruct_volume_fusion` (same model).
 
     Works through the volume in slabs of ``slab`` slices so it fits a small
     card; each slab carries ``halo`` extra slices on each side for the 3D
     smoothing, which are dropped afterwards.
+
+    Optional, beyond the CPU model: detection blur (in-focus ``det_blur`` px
+    plus defocus from ``det_na`` for sheet parts off the focal plane, applied
+    in the image plane of every view) and attenuation ``mu`` (1/px) along
+    the sheet's path in and the fluorescence's path out, inside the sample.
     """
     import cupyx
+    from cupyx.scipy.ndimage import gaussian_filter as gf
     from cupyx.scipy.ndimage import map_coordinates as mc
     n_x, n_angles, n_y = g.shape
     scale = n_y / N; c0 = (N - 1) / 2.0
@@ -713,11 +741,30 @@ def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
         s = np.arange(-half, half + 1) * scale
         w = np.exp(-0.5 * (s / sigma) ** 2); w /= w.sum()
     K = len(s); r = np.arange(n_y) - mid_y
+    n_sub = max(1, min(int(n_subsets), n_angles))
+    # Detection blur per sheet sample: in focus det_blur, plus defocus (a
+    # disc of radius NA/n * |s|, sigma ~ radius / 2). Samples with nearly
+    # the same blur are grouped, so each group is one filter per view.
+    blur_groups = None
+    if det_blur > 0 or det_na > 0:
+        sig_s = np.sqrt(det_blur ** 2 + (det_na / 1.33 * np.abs(s) / 2.0) ** 2)
+        key = np.round(sig_s / 0.25) * 0.25
+        blur_groups = [(float(v), cp.asarray(np.nonzero(key == v)[0]))
+                       for v in np.unique(key)]
+        halo = max(halo, int(np.ceil(3 * sig_s.max())) + 2)
+    T = 0
+    if mu > 0:
+        M = int(np.ceil(c0 * 1.42)) + 1
+        T = 2 * M + 1
     if slab is None:
         # As many slices per slab as fit: ~24 volume-sized temporaries per
-        # slice (update, smoothing) plus the sample coordinates of one angle.
+        # slice (update, smoothing), the sample coordinates of one angle and,
+        # with attenuation, its factors for every angle, the normalisation
+        # per subset and the full rotated grid of one angle.
         free, _ = cp.cuda.Device().mem_info
         per_slice = 24 * N * N * 4 + 16 * n_y * K * 4
+        if mu > 0:
+            per_slice += n_y * K * n_angles * 2 + n_sub * N * N * 4 + 6 * n_y * T * 4
         slab = int(max(4, min(64, 0.8 * free / per_slice - 2 * halo)))
     pts = []
     for th in angles:
@@ -744,10 +791,40 @@ def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
             cupyx.scatter_add(flat, (X * N * N + a * N + b)[ok], (vals * ww)[ok].astype(cp.float32))
         return out
 
-    # Ordered subsets of angles; the normalisation of each is the same for
-    # every slice.
-    n_sub = max(1, min(int(n_subsets), n_angles))
+    # Ordered subsets of angles; without attenuation the normalisation of
+    # each is the same for every slice.
     subsets = [list(range(q, n_angles, n_sub)) for q in range(n_sub)]
+    if mu > 0:
+        tt = (np.arange(T) - (T - 1) // 2) * scale
+        grid = []
+        for th in angles:
+            d = (np.cos(th), z_sign * np.sin(th)); nv = (-z_sign * np.sin(th), np.cos(th))
+            grid.append(((r[:, None] * d[0] + tt[None, :] * nv[0]) / scale + c0,
+                         (r[:, None] * d[1] + tt[None, :] * nv[1]) / scale + c0))
+        s_idx = cp.asarray(np.round(s / scale).astype(np.int64) + (T - 1) // 2)
+        thr = 0.1 * float(np.percentile(init, 99.5))
+
+    def blur(a, sg):
+        return gf(a, sg, mode="constant") if sg > 0 else a
+
+    def forward(samp):
+        """(nx, n_y, K) sheet samples -> (nx, n_y) image."""
+        if blur_groups is None:
+            return samp @ wg
+        out_ = None
+        for sg, idx in blur_groups:
+            part = blur(samp[:, :, idx] @ wg[idx], sg)
+            out_ = part if out_ is None else out_ + part
+        return out_
+
+    def adjoint(ratio):
+        """(nx, n_y) image -> (nx, n_y, K) sheet sample weights."""
+        if blur_groups is None:
+            return ratio[:, :, None] * wg[None, None, :]
+        vals = cp.empty(ratio.shape + (K,), dtype=cp.float32)
+        for sg, idx in blur_groups:
+            vals[:, :, idx] = blur(ratio, sg)[:, :, None] * wg[idx][None, None, :]
+        return vals
     nrms = []
     for sub in subsets:
         nr = cp.zeros((1, N, N), dtype=cp.float32)
@@ -774,8 +851,39 @@ def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
         gs = cp.asarray(np.clip(g[a0:a1], 0, None), dtype=cp.float32)
         gmax = max(float(gs.max()) * 1e-6, eps)
         f = cp.clip(cp.asarray(init[a0:a1], dtype=cp.float32), 0, None)
-        f += 1e-3 * max(float(f.mean()), eps)
         X = cp.repeat(cp.arange(nx, dtype=cp.float32), L)
+        att = None
+        slab_nrms = [nr[None] for nr in nrms]
+        if mu > 0:
+            # Attenuation factor of every sheet sample, every angle: the
+            # sample (where the polar result shows it, slightly smoothed) is
+            # resampled onto each view's grid of (row, depth), the paths
+            # summed up, and the factors kept at the sheet's samples.
+            mmap = (gf(f, 1.5) > thr).astype(cp.float32) * float(mu)
+            Xg = cp.repeat(cp.arange(nx, dtype=cp.float32), n_y * T)
+            att = []
+            slab_nrms = [cp.zeros((nx, N, N), dtype=cp.float32) for _ in subsets]
+            for k in range(n_angles):
+                gi, gj = grid[k]
+                m = mc(mmap, cp.stack([Xg, cp.tile(cp.asarray(gi.ravel(), dtype=cp.float32), nx),
+                                       cp.tile(cp.asarray(gj.ravel(), dtype=cp.float32), nx)]),
+                       order=1, mode="constant", cval=0.0).reshape(nx, n_y, T)
+                pin = cp.cumsum(m[:, ::-1] if sheet_from_high else m, axis=1)
+                if sheet_from_high:
+                    pin = pin[:, ::-1]
+                if camera_flip:
+                    pout = cp.cumsum(m, axis=2) * scale
+                else:
+                    pout = cp.cumsum(m[:, :, ::-1], axis=2)[:, :, ::-1] * scale
+                path = pin + pout - m * (0.5 + 0.5 * scale)
+                a_k = cp.exp(-path[:, :, s_idx]).astype(cp.float16)
+                att.append(a_k)
+                ii, jj = pts[k]
+                q = k % n_sub
+                scatter(nx, cp.tile(ii, nx), cp.tile(jj, nx),
+                        (a_k.astype(cp.float32) * wg[None, None, :]).ravel(), slab_nrms[q])
+                del m, pin, pout, path
+        f += 1e-3 * max(float(f.mean()), eps)
         f_prev = None; step_prev = None
         for it in range(int(n_iter)):
             y = f
@@ -785,26 +893,31 @@ def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
                     a = float(cp.sum(step * step_prev) / (cp.sum(step_prev * step_prev) + eps))
                     y = cp.clip(f + min(max(a, 0.0), 0.7) * step, 0, None)
                 step_prev = step
-            for sub, nrm in zip(subsets, nrms):
+            for sub, nrm in zip(subsets, slab_nrms):
                 num = cp.zeros_like(y)
                 for k in sub:
                     ii, jj = pts[k]
                     I = cp.tile(ii, nx); J = cp.tile(jj, nx)
-                    fw = mc(y, cp.stack([X, I, J]), order=1, mode="constant", cval=0.0)
-                    fw = fw.reshape(nx, n_y, K) @ wg
-                    ratio = gs[:, k, :] / (fw + gmax)
-                    scatter(nx, I, J, (ratio[:, :, None] * wg[None, None, :]).ravel(), num)
-                den = nrm[None]
+                    samp = mc(y, cp.stack([X, I, J]), order=1, mode="constant", cval=0.0)
+                    samp = samp.reshape(nx, n_y, K)
+                    if att is not None:
+                        samp = samp * att[k]
+                    ratio = gs[:, k, :] / (forward(samp) + gmax)
+                    vals = adjoint(ratio)
+                    if att is not None:
+                        vals = vals * att[k]
+                    scatter(nx, I, J, vals.ravel(), num)
+                den = nrm
                 if tv_weight > 0:
                     den = den * cp.clip(1.0 - tv_weight * tv_div3(y), 0.2, None)
-                upd = cp.where(nrm[None] > eps, num / cp.maximum(den, eps), 1.0)
+                upd = cp.where(nrm > eps, num / cp.maximum(den, eps), 1.0)
                 y = cp.nan_to_num(y * cp.clip(upd, 0.0, 5.0), nan=0.0, posinf=0.0)
             f_prev = f
             f = y
             if progress_callback:
                 progress_callback(si * int(n_iter) + it + 1, len(starts) * int(n_iter))
         out[x0:x1] = cp.asnumpy(f[x0 - a0:x0 - a0 + (x1 - x0)])
-        del gs, f, y, num
+        del gs, f, y, num, att, slab_nrms
         cp.get_default_memory_pool().free_all_blocks()
     yy, zz = np.meshgrid((np.arange(N) - c0) * scale, (np.arange(N) - c0) * scale, indexing="ij")
     out[:, np.hypot(yy, zz) > max(1.0, min(mid_y, n_y - 1 - mid_y))] = 0.0
@@ -839,6 +952,11 @@ def reconstruct_volume(
     fusion_tv: float = 0.006,
     fusion_accelerate: bool = False,
     use_gpu: str = "auto",
+    det_blur_px: float = 0.0,
+    det_na: float = 0.0,
+    attenuation: float = 0.0,
+    sheet_from_high: bool = False,
+    camera_flip: bool = False,
     info: Optional[dict] = None,
 ) -> np.ndarray:
     """
@@ -882,6 +1000,20 @@ def reconstruct_volume(
         (detail 0.74 vs 0.68) 60 passes x 1 subset, 3.7x faster on the GPU.
         At full resolution (1000 x 1000 x 1000, 360 angles, sheet sigma 6 px)
         that is roughly 1.2-1.8 h on a 4 GB RTX A500.
+    det_blur_px, det_na : float
+        Detection optics in the fusion model (GPU only): in-focus blur of the
+        objective (Gaussian sigma, detector px) and its NA. With an NA, parts
+        of the sheet away from the focal plane are blurred more (defocus,
+        blur sigma ~ NA/1.33 * distance / 2). 0 = not modelled.
+    attenuation : float
+        Loss of light in the tissue per detector pixel of path (1/px; GPU
+        only). Both the sheet's way into the sample and the fluorescence's
+        way out to the camera are attenuated inside the sample (found from
+        the polar result). 0 = not modelled.
+    sheet_from_high, camera_flip : bool
+        Geometry for the attenuation: the sheet enters from the high-index
+        side of the detector rows; the camera is on the other side of the
+        sheet than assumed. Try them if attenuation makes things worse.
     use_gpu : "auto", "gpu" or "cpu"
         Run the fusion on a CUDA GPU (CuPy) when one is usable; "auto" falls
         back to the CPU. ``info["device"]`` says which was used.
@@ -1028,7 +1160,9 @@ def reconstruct_volume(
             n_iter=fusion_iterations, tv_weight=fusion_tv,
             accelerate=fusion_accelerate, reverse_rotation=reverse_rotation,
             n_workers=n_workers, progress_callback=progress_callback,
-            use_gpu=use_gpu, report=report, n_subsets=fusion_subsets)
+            use_gpu=use_gpu, report=report, n_subsets=fusion_subsets,
+            det_blur_px=det_blur_px, det_na=det_na, attenuation=attenuation,
+            sheet_from_high=sheet_from_high, camera_flip=camera_flip)
 
     # Post-filter
     if post_filter_sigma > 0:

@@ -231,6 +231,51 @@ class LSFTReconstructionWidget(QWidget):
             "GPU can be used.")
         form_geom.addRow(self.chk_gpu)
 
+        # Detection optics and tissue loss in the fusion model (GPU only).
+        self.spin_det_blur = QDoubleSpinBox()
+        self.spin_det_blur.setRange(0.0, 10.0)
+        self.spin_det_blur.setDecimals(2)
+        self.spin_det_blur.setSingleStep(0.25)
+        self.spin_det_blur.setValue(0.0)
+        self.spin_det_blur.setSuffix(" px")
+        self.spin_det_blur.setToolTip(
+            "In-focus blur of the objective (Gaussian sigma) in detector pixels: "
+            "about 0.21 * wavelength / NA divided by the pixel size in the "
+            "sample. 0 = not modelled. GPU only.")
+        form_geom.addRow("Objective blur:", self.spin_det_blur)
+
+        self.spin_det_na = QDoubleSpinBox()
+        self.spin_det_na.setRange(0.0, 1.0)
+        self.spin_det_na.setDecimals(3)
+        self.spin_det_na.setSingleStep(0.01)
+        self.spin_det_na.setValue(0.0)
+        self.spin_det_na.setToolTip(
+            "NA of the objective. Sheet parts away from the focal plane are "
+            "blurred more (defocus); the fusion takes that out. 0 = not "
+            "modelled. GPU only.")
+        form_geom.addRow("Objective NA:", self.spin_det_na)
+
+        self.spin_atten = QDoubleSpinBox()
+        self.spin_atten.setRange(0.0, 20.0)
+        self.spin_atten.setDecimals(2)
+        self.spin_atten.setSingleStep(0.1)
+        self.spin_atten.setValue(0.0)
+        self.spin_atten.setSuffix(" /100 px")
+        self.spin_atten.setToolTip(
+            "Light lost in the tissue, per 100 detector pixels of path "
+            "(1 = the light drops to 37 % over 100 px). Both the sheet going in "
+            "and the fluorescence going out are corrected. 0 = off. GPU only.")
+        form_geom.addRow("Tissue attenuation:", self.spin_atten)
+
+        self.chk_sheet_high = QCheckBox("Sheet enters from the right of the image")
+        self.chk_sheet_high.setToolTip("Geometry for the attenuation correction.")
+        form_geom.addRow(self.chk_sheet_high)
+        self.chk_cam_flip = QCheckBox("Camera on the other side (attenuation)")
+        self.chk_cam_flip.setToolTip(
+            "Geometry for the attenuation correction: toggle if the correction "
+            "makes one side of the sample darker instead of evening it out.")
+        form_geom.addRow(self.chk_cam_flip)
+
         self.chk_reverse = QCheckBox("Reverse rotation direction")
         self.chk_reverse.setChecked(False)
         self.chk_reverse.setToolTip(
@@ -424,6 +469,11 @@ class LSFTReconstructionWidget(QWidget):
             fusion_tv=self.spin_fusion_tv.value(),
             fusion_accelerate=self.chk_fusion_accel.isChecked(),
             use_gpu="auto" if self.chk_gpu.isChecked() else "cpu",
+            det_blur_px=self.spin_det_blur.value(),
+            det_na=self.spin_det_na.value(),
+            attenuation=self.spin_atten.value() / 100.0,
+            sheet_from_high=self.chk_sheet_high.isChecked(),
+            camera_flip=self.chk_cam_flip.isChecked(),
         )
         self._recon_info = {}
         params["info"] = self._recon_info

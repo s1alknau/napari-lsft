@@ -89,18 +89,34 @@ class SimulatedRig(FrameSource):
         It moves the sample both within the sheet and across it.
     jitter : float
         Random per-frame movement of the same kind, in voxels (sigma).
+    det_sigma : float
+        Blur of the detection optics within the image (Gaussian sigma, px).
+    det_na : float
+        NA of the objective: sheet parts off the focal plane are blurred
+        more (defocus, sigma ~ NA/1.33 * distance / 2).
+    attenuation : float
+        Loss of light in the tissue per voxel of path (1/voxel). The sheet
+        enters from the low-Y side of the frame and the fluorescence leaves
+        towards the camera; both paths are attenuated where the sample is
+        (``volume > 2 % of its maximum``).
     """
 
     def __init__(self, n_x: int = 48, size: int = 96, noise: float = 0.01,
                  seed: int = 0, dtype=np.uint16, sheet_sigma: float = 1.0,
                  axis_offset: float = 0.0, axis_tilt: float = 0.0,
-                 wobble: float = 0.0, jitter: float = 0.0):
+                 wobble: float = 0.0, jitter: float = 0.0,
+                 det_sigma: float = 0.0, attenuation: float = 0.0,
+                 det_na: float = 0.0):
         self._volume = make_phantom(n_x, size, seed)
         self._sheet_sigma = float(sheet_sigma)
         self._axis_offset = float(axis_offset)
         self._axis_tilt = float(axis_tilt)
         self._wobble = float(wobble)
         self._jitter = float(jitter)
+        self._det_sigma = float(det_sigma)
+        self._attenuation = float(attenuation)
+        self._det_na = float(det_na)
+        self._support = None
         # Fixed full-scale reference: the brightest voxel at full laser
         # power. Every frame is digitised against this one constant, so
         # sections stay on a common intensity scale across angles -- which
@@ -147,7 +163,34 @@ class SimulatedRig(FrameSource):
         n_z = rotated.shape[2]
         z = np.arange(n_z) - (n_z - 1) / 2.0
         w = np.exp(-0.5 * (z / max(self._sheet_sigma, 1e-3)) ** 2)
-        frame = rotated @ (w / w.sum())
+        if self._attenuation > 0:
+            from scipy.ndimage import gaussian_filter
+            vol = self._volume
+            if self._support is None or self._support.shape != vol.shape:
+                self._support = (gaussian_filter(vol, 1.5) > 0.02 * vol.max()).astype(np.float32)
+            mu = self._attenuation * self._support
+            mu = rotate(mu, self._angle, axes=(1, 2), reshape=False,
+                        order=1, mode="constant", cval=0.0)
+            if dy or dz:
+                mu = shift(mu, (0.0, dy, dz), order=1, mode="constant")
+            # Sheet path: along +Y up to the voxel; emission path: along Z
+            # to the camera on the high-Z side.
+            path = (np.cumsum(mu, axis=1) - 0.5 * mu
+                    + np.cumsum(mu[:, :, ::-1], axis=2)[:, :, ::-1] - 0.5 * mu)
+            rotated = rotated * np.exp(-path)
+        w = w / w.sum()
+        if self._det_na > 0:
+            # Each plane of the sheet with its own blur (defocus).
+            from scipy.ndimage import gaussian_filter
+            frame = np.zeros(rotated.shape[:2])
+            for iz in np.nonzero(w > 1e-4)[0]:
+                sg = np.hypot(self._det_sigma, self._det_na / 1.33 * abs(z[iz]) / 2.0)
+                frame += w[iz] * gaussian_filter(rotated[:, :, iz], sg, mode="constant")
+        else:
+            frame = rotated @ w
+            if self._det_sigma > 0:
+                from scipy.ndimage import gaussian_filter
+                frame = gaussian_filter(frame, self._det_sigma, mode="constant")
         # Axis not at the detector centre, and not parallel to its columns:
         # row x shows the axis at axis_offset + axis_tilt * (x - centre).
         if self._axis_offset or self._axis_tilt:
