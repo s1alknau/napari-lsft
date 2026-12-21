@@ -276,6 +276,55 @@ class LSFTReconstructionWidget(QWidget):
             "makes one side of the sample darker instead of evening it out.")
         form_geom.addRow(self.chk_cam_flip)
 
+        self.chk_atten_auto = QCheckBox("Estimate attenuation from the data")
+        self.chk_atten_auto.setToolTip(
+            "Finds the tissue attenuation and its geometry with short test "
+            "fusions on the brightest part of the sample (a few minutes on "
+            "full-size data). Needs the background model to be reliable.")
+        form_geom.addRow(self.chk_atten_auto)
+
+        self.chk_background = QCheckBox("Remove camera offset and scattered light")
+        self.chk_background.setChecked(True)
+        self.chk_background.setToolTip(
+            "Takes off the camera offset and models a smooth background per "
+            "view (scattered light). In simulation the largest single gain.")
+        form_geom.addRow(self.chk_background)
+
+        self.chk_register = QCheckBox("Refine each view's position (wobble)")
+        self.chk_register.setChecked(True)
+        self.chk_register.setToolTip(
+            "Re-aligns every view against the current estimate a few times "
+            "during the fusion: corrects wobble and jitter. About 1.5x slower.")
+        form_geom.addRow(self.chk_register)
+
+        self.spin_rayleigh = QDoubleSpinBox()
+        self.spin_rayleigh.setRange(0.0, 100000.0)
+        self.spin_rayleigh.setDecimals(0)
+        self.spin_rayleigh.setValue(0.0)
+        self.spin_rayleigh.setSuffix(" px")
+        self.spin_rayleigh.setToolTip(
+            "Sheet shape measured with beads: distance from the thinnest point "
+            "at which the sheet is 1.41x thicker (Rayleigh length), in "
+            "detector pixels. 0 = same thickness everywhere.")
+        form_geom.addRow("Sheet Rayleigh length:", self.spin_rayleigh)
+
+        self.spin_waist = QDoubleSpinBox()
+        self.spin_waist.setRange(-100000.0, 100000.0)
+        self.spin_waist.setDecimals(0)
+        self.spin_waist.setValue(0.0)
+        self.spin_waist.setSuffix(" px")
+        self.spin_waist.setToolTip(
+            "Where the sheet is thinnest, in detector pixels from the rotation "
+            "axis along the image rows (positive = right).")
+        form_geom.addRow("Sheet waist position:", self.spin_waist)
+
+        self.combo_reg = QComboBox()
+        self.combo_reg.addItems(["tv", "hessian"])
+        self.combo_reg.setToolTip(
+            "Smoothing type. 'tv' kept cells sharpest in simulation; 'hessian' "
+            "avoids staircase edges but blurred small cells there.")
+        form_geom.addRow("Smoothing type:", self.combo_reg)
+
         self.chk_reverse = QCheckBox("Reverse rotation direction")
         self.chk_reverse.setChecked(False)
         self.chk_reverse.setToolTip(
@@ -471,7 +520,13 @@ class LSFTReconstructionWidget(QWidget):
             use_gpu="auto" if self.chk_gpu.isChecked() else "cpu",
             det_blur_px=self.spin_det_blur.value(),
             det_na=self.spin_det_na.value(),
-            attenuation=self.spin_atten.value() / 100.0,
+            attenuation=("auto" if self.chk_atten_auto.isChecked()
+                         else self.spin_atten.value() / 100.0),
+            background=self.chk_background.isChecked(),
+            register_views=self.chk_register.isChecked(),
+            sheet_rayleigh=self.spin_rayleigh.value(),
+            sheet_waist=self.spin_waist.value(),
+            regularizer=self.combo_reg.currentText(),
             sheet_from_high=self.chk_sheet_high.isChecked(),
             camera_flip=self.chk_cam_flip.isChecked(),
         )
@@ -517,6 +572,9 @@ class LSFTReconstructionWidget(QWidget):
             extra += f"; {info['method']}"
         if info.get("device"):
             extra += f" on {info['device']}"
+        if isinstance(info.get("attenuation"), dict):
+            at = info["attenuation"]
+            extra += f"; attenuation estimated {at['mu'] * 100:.2f}/100 px"
         if info.get("wobble"):
             extra += f"; {info['wobble']}"
         if info.get("normalize"):
