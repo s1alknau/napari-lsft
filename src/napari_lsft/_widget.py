@@ -5,6 +5,8 @@ Provides a Qt-based GUI for loading rotational light-sheet data,
 configuring reconstruction parameters, and visualizing the result.
 """
 
+import re
+import time
 import traceback
 from pathlib import Path
 from typing import Optional
@@ -13,7 +15,7 @@ import napari
 import numpy as np
 from napari.layers import Image
 from napari.utils.notifications import show_info
-from qtpy.QtCore import QThread, Signal, Qt
+from qtpy.QtCore import QThread, QTimer, Signal, Qt
 from qtpy.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -40,7 +42,7 @@ from ._reconstruction import estimate_rotation_axis, gpu_name, reconstruct_volum
 class ReconstructionWorker(QThread):
     """Run reconstruction in a background thread."""
 
-    progress = Signal(int, int)  # current, total
+    progress = Signal(int, int, str)  # current, total, step
     finished = Signal(np.ndarray)
     error = Signal(str)
 
@@ -60,8 +62,8 @@ class ReconstructionWorker(QThread):
         except Exception as e:
             self.error.emit(f"{e}\n{traceback.format_exc()}")
 
-    def _on_progress(self, current, total):
-        self.progress.emit(current, total)
+    def _on_progress(self, current, total, stage=""):
+        self.progress.emit(int(current), int(total), str(stage))
 
 
 # ---------------------------------------------------------------------------
@@ -422,7 +424,17 @@ class LSFTReconstructionWidget(QWidget):
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setVisible(False)
+        self.progress_bar.setFormat("%p %")
         vbox_actions.addWidget(self.progress_bar)
+        self.progress_label = QLabel("")
+        self.progress_label.setWordWrap(True)
+        self.progress_label.setVisible(False)
+        vbox_actions.addWidget(self.progress_label)
+        # Ticks once a second so the elapsed time moves even during a long
+        # pass that reports nothing.
+        self._progress_timer = QTimer(self)
+        self._progress_timer.setInterval(1000)
+        self._progress_timer.timeout.connect(self._update_progress_label)
 
         layout.addWidget(grp_actions)
 
@@ -552,8 +564,7 @@ class LSFTReconstructionWidget(QWidget):
         self._recon_info = {}
         params["info"] = self._recon_info
 
-        self.progress_bar.setVisible(True)
-        self.progress_bar.setValue(0)
+        self._start_progress()
         self.btn_reconstruct.setEnabled(False)
 
         self._worker = ReconstructionWorker(data, params)
@@ -570,12 +581,68 @@ class LSFTReconstructionWidget(QWidget):
         if not on_gpu:
             self.combo_reg.setCurrentText("tv")
 
-    def _on_progress(self, current, total):
-        self.progress_bar.setMaximum(total)
-        self.progress_bar.setValue(current)
+    @staticmethod
+    def _fmt_time(sec):
+        sec = int(round(sec))
+        if sec >= 3600:
+            return f"{sec // 3600} h {sec % 3600 // 60:02d} min"
+        if sec >= 60:
+            return f"{sec // 60} min {sec % 60:02d} s"
+        return f"{sec} s"
+
+    def _start_progress(self):
+        self._t_start = time.monotonic()
+        self._stage = "Starting"
+        self._stage_name = ""
+        self._stage_t0 = self._t_start
+        self._remaining = None
+        self.progress_bar.setMaximum(1000)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setVisible(True)
+        self.progress_label.setVisible(True)
+        self._update_progress_label()
+        self._progress_timer.start()
+
+    def _stop_progress(self):
+        self._progress_timer.stop()
+        self.progress_bar.setVisible(False)
+        self.progress_label.setVisible(False)
+
+    def _on_progress(self, current, total, stage=""):
+        if total <= 0:
+            return
+        self.progress_bar.setMaximum(1000)
+        self.progress_bar.setValue(int(round(1000 * current / total)))
+        now = time.monotonic()
+        if stage:
+            self._stage = stage
+        name = self._stage.split(":")[0]
+        if name != self._stage_name:
+            # New step: time it from here.
+            self._stage_name, self._stage_t0 = name, now
+            self._remaining = None
+        m = re.search(r"(\d+)/(\d+)$", stage)
+        if m:
+            cur, tot = int(m.group(1)), int(m.group(2))
+            dt = now - self._stage_t0
+            if cur > 0 and dt > 2:
+                self._remaining = dt * (tot - cur) / cur
+                self._remaining_at = now
+        self._update_progress_label()
+
+    def _update_progress_label(self):
+        now = time.monotonic()
+        text = f"{self._stage} \u2014 {self._fmt_time(now - self._t_start)} elapsed"
+        if self._remaining is not None:
+            left = max(self._remaining - (now - self._remaining_at), 0)
+            last = self._stage_name.startswith(("Multi-view fusion", "Direct reconstruction,"))
+            text += (f", about {self._fmt_time(left)} left" if last
+                     else f", this step about {self._fmt_time(left)} more")
+        self.progress_label.setText(text)
 
     def _on_finished(self, volume):
-        self.progress_bar.setVisible(False)
+        took = time.monotonic() - self._t_start
+        self._stop_progress()
         self.btn_reconstruct.setEnabled(True)
 
         # Add to viewer as 3D volume
@@ -606,6 +673,7 @@ class LSFTReconstructionWidget(QWidget):
             extra += f"; {info['wobble']}"
         if info.get("normalize"):
             extra += f"; {info['normalize']}"
+        extra += f"; took {self._fmt_time(took)}"
         show_info(
             f"Reconstruction complete: {volume.shape} "
             f"(X={volume.shape[0]}, Y={volume.shape[1]}, Z={volume.shape[2]})"
@@ -613,7 +681,7 @@ class LSFTReconstructionWidget(QWidget):
         )
 
     def _on_error(self, msg):
-        self.progress_bar.setVisible(False)
+        self._stop_progress()
         self.btn_reconstruct.setEnabled(True)
         show_info(f"Reconstruction error: {msg}")
 

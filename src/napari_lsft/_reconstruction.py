@@ -573,6 +573,7 @@ def reconstruct_volume_fusion(
     register_views: bool = False,
     regularizer: str = "tv",
     scatter: bool = False,
+    estimate_callback=None,
 ) -> np.ndarray:
     """Multi-view fusion of the whole volume at once.
 
@@ -614,12 +615,14 @@ def reconstruct_volume_fusion(
             est = estimate_attenuation(
                 cp_, g, angles, N, offset, float(sheet_sigma_px), init,
                 reverse_rotation, det_blur_px, det_na, sheet_rayleigh, sheet_waist,
-                background)
+                background, progress_callback=estimate_callback)
             attenuation = est["mu"]; sheet_from_high = est["sheet_from_high"]
             camera_flip = est["camera_flip"]
             if report is not None:
                 report["attenuation"] = est
 
+    if progress_callback:
+        progress_callback(0, 1)
     if use_gpu not in (False, "no", "off", "cpu"):
         cp = _import_cupy()
         if cp is not None:
@@ -731,6 +734,58 @@ def reconstruct_volume_fusion(
     yy, zz = np.meshgrid((np.arange(N) - c) * scale, (np.arange(N) - c) * scale, indexing="ij")
     f[:, np.hypot(yy, zz) > max(1.0, min(mid_y, n_y - 1 - mid_y))] = 0.0
     return f.astype(np.float32)
+
+
+class _Progress:
+    """One bar (0-1000) over the steps of a reconstruction, each named.
+
+    ``weights`` gives each step's rough share of the time. The callback gets
+    ``(value, 1000, text)``, or ``(value, 1000)`` if it takes two arguments.
+    """
+
+    def __init__(self, callback, weights):
+        self.cb = callback
+        total = float(sum(weights.values())) or 1.0
+        self.span = {}
+        acc = 0.0
+        for key, w in weights.items():
+            self.span[key] = (acc / total, w / total)
+            acc += w
+        self.three = False
+        if callback is not None:
+            import inspect
+            try:
+                inspect.signature(callback).bind(0, 1, "")
+                self.three = True
+            except (TypeError, ValueError):
+                self.three = False
+
+    def _send(self, value, text):
+        if self.cb is None:
+            return
+        value = int(round(min(max(value, 0.0), 1.0) * 1000))
+        if self.three:
+            self.cb(value, 1000, text)
+        else:
+            self.cb(value, 1000)
+
+    def step(self, key, label, announce=True):
+        """A ``(current, total)`` callback for one step.
+
+        With ``announce`` the step is shown at once; otherwise when it first
+        reports (``current`` 0 shows the name alone).
+        """
+        a, w = self.span.get(key, (0.0, 0.0))
+        if announce:
+            self._send(a, label)
+
+        def sub(cur, tot):
+            frac = min(max(cur / tot, 0.0), 1.0) if tot else 1.0
+            self._send(a + w * frac, f"{label}: {cur}/{tot}" if cur > 0 else label)
+        return sub
+
+    def done(self):
+        self._send(1.0, "Done")
 
 
 def gpu_name():
@@ -1150,7 +1205,8 @@ def estimate_scatter(g, thr=0.3, n_views=30):
 
 def estimate_attenuation(cp, g, angles, N, offset, sigma, init, reverse_rotation,
                          det_blur=0.0, det_na=0.0, sheet_rayleigh=0.0, sheet_waist=0.0,
-                         background=False, n_slices=12, n_passes=6, max_angles=90):
+                         background=False, n_slices=12, n_passes=6, max_angles=90,
+                         progress_callback=None):
     """Tissue attenuation (1/px) and its geometry from the data.
 
     Short fusions of a thin slab through the brightest part of the sample,
@@ -1173,6 +1229,10 @@ def estimate_attenuation(cp, g, angles, N, offset, sigma, init, reverse_rotation
     sel = np.arange(0, n_angles, step)
     gg = g[:, sel, :]; aa = np.asarray(angles)[sel]
     table = []
+    grid = [0.0, 0.01, 0.02, 0.03, 0.045, 0.065, 0.09]
+    n_runs = [len(grid) + 3]  # grows if a geometry switch wins
+    if progress_callback:
+        progress_callback(0, n_runs[0])
 
     def misfit(mu, high, flip):
         st = {}
@@ -1182,9 +1242,10 @@ def estimate_attenuation(cp, g, angles, N, offset, sigma, init, reverse_rotation
                     sheet_rayleigh=sheet_rayleigh, sheet_waist=sheet_waist,
                     background=background, stats=st, x_range=xr, slab=n_s)
         table.append((mu, high, flip, st["residual"]))
+        if progress_callback:
+            progress_callback(len(table), n_runs[0])
         return st["residual"]
 
-    grid = [0.0, 0.01, 0.02, 0.03, 0.045, 0.065, 0.09]
     errs = [misfit(m, False, False) for m in grid]
     k = int(np.argmin(errs))
     high = flip = False
@@ -1195,8 +1256,13 @@ def estimate_attenuation(cp, g, angles, N, offset, sigma, init, reverse_rotation
             if e < best * 0.995:
                 best, high, flip = e, h_, f_
         if (high, flip) != (False, False):
+            n_runs[0] += len(grid) - 1
             errs = [misfit(m, high, flip) if m != grid[k] else best for m in grid]
             k = int(np.argmin(errs))
+    else:
+        n_runs[0] = len(grid)
+    if progress_callback:
+        progress_callback(n_runs[0], n_runs[0])
     mu = grid[k]
     if 0 < k < len(grid) - 1:
         # Parabola through the three best points (uneven grid).
@@ -1406,15 +1472,32 @@ def reconstruct_volume(
 
     angles = _angles_rad(n_angles, angle_start, angle_stop)
 
+    fusion = str(method).lower().startswith("fus")
+    weights = {}
+    if auto_center:
+        weights["axis"] = 1.0
+    if correct_wobble:
+        weights["wobble"] = 2.0
+    if normalize:
+        weights["normalize"] = 0.5
+    weights["polar"] = 5.0 if fusion else 95.0
+    if fusion and attenuation == "auto" and use_gpu not in (False, "no", "off", "cpu"):
+        weights["attenuation"] = 15.0
+    if fusion:
+        weights["fusion"] = 75.0
+    prog = _Progress(progress_callback, weights)
+
     # Axis: offset and tilt.
     offset, tilt = float(center_offset), float(axis_tilt)
     if auto_center:
+        prog.step("axis", "Finding the rotation axis")
         ax = estimate_rotation_axis(data, angle_start, angle_stop)
         offset, tilt = float(ax["offset"]), float(ax["tilt"])
         report["axis_method"] = ax["method"]
 
     # Wobble, then the axis once more on the corrected frames.
     if correct_wobble:
+        prog.step("wobble", "Measuring wobble")
         wob = estimate_wobble(data, angle_start, angle_stop)
         report["wobble"] = wob["info"]
         if wob["applied"]:
@@ -1428,6 +1511,7 @@ def reconstruct_volume(
                 report["axis_method"] = ax["method"] + " (after wobble)"
 
     if normalize:
+        prog.step("normalize", "Evening out brightness")
         data, nrm = normalize_intensity(data, offset, tilt)
         report["normalize"] = nrm["info"]
 
@@ -1445,7 +1529,6 @@ def reconstruct_volume(
     volume = np.zeros((n_x, output_size, output_size), dtype=np.float32)
     xc = (n_x - 1) / 2.0
 
-    fusion = str(method).lower().startswith("fus")
     sheet_sigma = float(sheet_fwhm_px) * (downsample if downsample < 1.0 else 1.0) / 2.3548
     report["method"] = (f"fusion, sheet FWHM {float(sheet_fwhm_px):.1f} px, {fusion_iterations} passes, "
                         f"TV {fusion_tv:g}{', accelerated' if fusion_accelerate else ''}") if fusion else "polar"
@@ -1460,12 +1543,14 @@ def reconstruct_volume(
     with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as executor:
         futures = {executor.submit(_recon_one, ix): ix for ix in range(n_x)}
         done = 0
+        polar_cb = prog.step("polar", "Direct reconstruction" + (" (start for fusion)" if fusion else "")
+                             + ", slice")
         for future in concurrent.futures.as_completed(futures):
             ix, recon = future.result()
             volume[ix] = recon
             done += 1
-            if progress_callback:
-                progress_callback(done, n_x)
+            if polar_cb:
+                polar_cb(done, n_x)
 
     if fusion:
         # All slices together (3D smoothing, one acceleration factor), the
@@ -1474,7 +1559,11 @@ def reconstruct_volume(
             data, angles, output_size, offset, tilt, sheet_sigma, volume,
             n_iter=fusion_iterations, tv_weight=fusion_tv,
             accelerate=fusion_accelerate, reverse_rotation=reverse_rotation,
-            n_workers=n_workers, progress_callback=progress_callback,
+            n_workers=n_workers,
+            progress_callback=prog.step("fusion", "Multi-view fusion, step", announce=False),
+            estimate_callback=(prog.step("attenuation", "Estimating tissue attenuation, test",
+                                         announce=False)
+                               if "attenuation" in weights else None),
             use_gpu=use_gpu, report=report, n_subsets=fusion_subsets,
             det_blur_px=det_blur_px, det_na=det_na, attenuation=attenuation,
             sheet_from_high=sheet_from_high, camera_flip=camera_flip,
@@ -1491,4 +1580,5 @@ def reconstruct_volume(
     if vmax > vmin:
         volume = np.clip((volume - vmin) / (vmax - vmin), 0, 1)
 
+    prog.done()
     return volume
