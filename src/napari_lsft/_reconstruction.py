@@ -572,6 +572,7 @@ def reconstruct_volume_fusion(
     background: bool = False,
     register_views: bool = False,
     regularizer: str = "tv",
+    scatter: bool = False,
 ) -> np.ndarray:
     """Multi-view fusion of the whole volume at once.
 
@@ -599,6 +600,12 @@ def reconstruct_volume_fusion(
         g = g - off[None, :, None]
     g = np.clip(g, 0, None)
 
+    sc = (0.0, 0.0)
+    if scatter:
+        sc = estimate_scatter(g)
+        if report is not None:
+            report["scatter"] = sc
+
     if attenuation == "auto":
         cp_ = _import_cupy()
         if cp_ is None:
@@ -617,6 +624,7 @@ def reconstruct_volume_fusion(
         cp = _import_cupy()
         if cp is not None:
             try:
+                gstats = {}
                 res = _fusion_gpu(cp, g, angles, N, offset, float(sheet_sigma_px), init,
                                   n_iter, tv_weight, accelerate, reverse_rotation,
                                   progress_callback=progress_callback, n_subsets=n_subsets,
@@ -624,9 +632,10 @@ def reconstruct_volume_fusion(
                                   sheet_from_high=sheet_from_high, camera_flip=camera_flip,
                                   sheet_rayleigh=sheet_rayleigh, sheet_waist=sheet_waist,
                                   background=background, register_views=register_views,
-                                  regularizer=regularizer)
+                                  regularizer=regularizer, scatter=sc, stats=gstats)
                 if report is not None:
                     report["device"] = "GPU (" + cp.cuda.runtime.getDeviceProperties(0)["name"].decode() + ")"
+
                 return res
             except Exception as e:  # noqa: BLE001 - out of GPU memory etc.: CPU
                 if report is not None:
@@ -743,7 +752,7 @@ def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
                 sheet_from_high=False, camera_flip=False,
                 sheet_rayleigh=0.0, sheet_waist=0.0, background=False,
                 register_views=False, regularizer="tv", stats=None,
-                x_range=None):
+                x_range=None, scatter=(0.0, 0.0), refine_every=4):
     """GPU version of :func:`reconstruct_volume_fusion` (same model).
 
     Works through the volume in slabs of ``slab`` slices so it fits a small
@@ -765,6 +774,10 @@ def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
       does not explain;
     - ``register_views``: the position of every view (in the sheet and
       across it) is refined against the current estimate a few times;
+    - ``scatter``: (strength, sigma px) of scattered light as part of the
+      image model: every view is its sharp image plus that fraction of it
+      blurred broadly (light scattered in the tissue on its way to the
+      camera), see :func:`estimate_scatter`; (0, 0) = off;
     - ``regularizer``: "tv" (edges) or "hessian" (second derivatives:
       keeps smooth ramps and small round objects, no staircase);
     - ``stats``: dict, gets "residual" (relative squared misfit) and, with
@@ -773,6 +786,7 @@ def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
     import cupyx
     from cupyx.scipy.ndimage import gaussian_filter as gf
     from cupyx.scipy.ndimage import map_coordinates as mc
+    sc_a, sc_s = float(scatter[0]), float(scatter[1])   # before scatter() below
     n_x, n_angles, n_y = g.shape
     scale = n_y / N; c0 = (N - 1) / 2.0
     mid_y = n_y / 2.0 + offset
@@ -922,11 +936,12 @@ def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
         return out_
 
     reg = hessian_grad if regularizer == "hessian" else tv_grad
-    # Registration and background updates: after these passes.
+    # Registration, background and scatter updates: after these passes.
     n_iter = int(n_iter)
     refine_at = set()
     if register_views or background:
-        refine_at = {p for p in (1, 3, 5, 8) if p < n_iter - 1}
+        sched = [1, 3, 5] + list(range(5 + refine_every, n_iter, refine_every))
+        refine_at = {p for p in sched if p < n_iter - 1}
 
     out = np.empty((n_x, N, N), dtype=np.float32)
     lo, hi = (0, n_x) if x_range is None else x_range
@@ -979,13 +994,16 @@ def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
         if att is not None:
             slab_nrms = att_norms()
 
-        def project(y, k, dy=0.0, dz=0.0):
+        def project(y, k, dy=0.0, dz=0.0, with_scatter=True):
             ii, jj = coords(k, dy, dz)
             I = cp.tile(ii, nx); J = cp.tile(jj, nx)
             samp = mc(y, cp.stack([X, I, J]), order=1, mode="constant", cval=0.0).reshape(nx, n_y, K)
             if att is not None:
                 samp = samp * att[k]
-            return forward(samp), I, J
+            img = forward(samp)
+            if with_scatter and sc_a > 0:
+                img = img + sc_a * gf(img, sc_s, mode="nearest")
+            return img, I, J
 
         f += 1e-3 * max(float(f.mean()), eps)
         f_prev = None; step_prev = None
@@ -1003,7 +1021,10 @@ def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
                     fw, I, J = project(y, k, *shifts[k])
                     if bg is not None:
                         fw = fw + bg[:, k, :]
-                    vals = adjoint(gs[:, k, :] / (fw + gmax))
+                    ratio = gs[:, k, :] / (fw + gmax)
+                    if sc_a > 0:
+                        ratio = ratio + sc_a * gf(ratio, sc_s, mode="nearest")
+                    vals = adjoint(ratio)
                     if att is not None:
                         vals = vals * att[k]
                     scatter(nx, I, J, vals.ravel(), num)
@@ -1060,12 +1081,54 @@ def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
         cp.get_default_memory_pool().free_all_blocks()
     if stats is not None:
         stats["residual"] = res_num / max(res_den, 1e-30)
+
         stats["shifts"] = all_shifts
     if x_range is not None:
         return out[lo:hi]
     yy, zz = np.meshgrid((np.arange(N) - c0) * scale, (np.arange(N) - c0) * scale, indexing="ij")
     out[:, np.hypot(yy, zz) > max(1.0, min(mid_y, n_y - 1 - mid_y))] = 0.0
     return out
+
+
+def estimate_scatter(g, thr=0.3, n_views=30):
+    """Scattered light in the frames: (strength, sigma px).
+
+    Next to the sample a frame should be dark; what is there (above the
+    camera offset, which must be off already) is light scattered out of the
+    sample. Over the pixels more than 3 px away from it, the frame is fitted
+    as ``strength * blur(sample part of the frame, sigma) + constant`` for a
+    range of widths; the best width and its strength are returned. In
+    simulation (15 %, sigma 12 px) this gave 13 %, 12 px.
+
+    ``g`` is ``(n_x, n_angles, n_y)``.
+    """
+    from scipy.ndimage import binary_dilation, gaussian_filter
+    n_x, n_angles, n_y = g.shape
+    views = np.linspace(0, n_angles - 1, min(n_views, n_angles)).astype(int)
+    cands = [n_y * q for q in (0.03, 0.05, 0.08, 0.12, 0.17, 0.25)]
+    rss = []; strength = []
+    prep = []
+    for k in views:
+        img = np.asarray(g[:, k, :], dtype=np.float64)
+        sm = gaussian_filter(img, 1.5)
+        ins = sm > thr * np.percentile(sm, 99.5)
+        out = ~binary_dilation(ins, iterations=3)
+        if out.sum() > 20:
+            prep.append((img, ins, out))
+    if not prep:
+        return (0.0, 0.0)
+    for sg in cands:
+        AtA = np.zeros((2, 2)); Atb = np.zeros(2); btb = 0.0
+        for img, ins, out in prep:
+            B = gaussian_filter(img * ins, sg, mode="constant")[out]; b = img[out]
+            A = np.vstack([B, np.ones_like(B)]).T
+            AtA += A.T @ A; Atb += A.T @ b; btb += b @ b
+        coef = np.linalg.lstsq(AtA, Atb, rcond=None)[0]
+        rss.append(btb - 2 * coef @ Atb + coef @ AtA @ coef); strength.append(coef[0])
+    k = int(np.argmin(rss))
+    if strength[k] <= 0.01:
+        return (0.0, 0.0)
+    return (float(min(strength[k], 2.0)), float(cands[k]))
 
 
 def estimate_attenuation(cp, g, angles, N, offset, sigma, init, reverse_rotation,
@@ -1152,7 +1215,7 @@ def reconstruct_volume(
     method: str = "polar",
     sheet_fwhm_px: float = 0.0,
     fusion_iterations: int = 15,
-    fusion_subsets: int = 4,
+    fusion_subsets: int = 8,
     fusion_tv: float = 0.006,
     fusion_accelerate: bool = False,
     use_gpu: str = "auto",
@@ -1166,6 +1229,7 @@ def reconstruct_volume(
     background: bool = False,
     register_views: bool = False,
     regularizer: str = "tv",
+    scatter: bool = False,
     info: Optional[dict] = None,
 ) -> np.ndarray:
     """
@@ -1205,10 +1269,13 @@ def reconstruct_volume(
         um divided by the pixel size in the sample in um.
     fusion_iterations, fusion_subsets : int
         Richardson-Lucy passes and ordered subsets per pass.
-        Defaults 15 passes x 4 subsets: on the simulated polyp as sharp as
-        (detail 0.74 vs 0.68) 60 passes x 1 subset, 3.7x faster on the GPU.
-        At full resolution (1000 x 1000 x 1000, 360 angles, sheet sigma 6 px)
-        that is roughly 1.2-1.8 h on a 4 GB RTX A500.
+        Defaults 15 passes x 8 subsets. On the simulated polyp with all
+        disturbances (correlation / detail): 15 x 2 0.848 / 0.28, 15 x 4
+        0.855 / 0.34, 15 x 8 0.858 / 0.38 in the same time; 25 x 8 0.865,
+        40 x 8 0.871 at 1.6x and 2.5x the time. Subsets cost almost nothing,
+        passes cost time. At full resolution (1000 x 1000 x 1000, 360 angles)
+        15 passes are roughly 2-3 h on a 4 GB RTX A500 with background and
+        view registration on.
     det_blur_px, det_na : float
         Detection optics in the fusion model (GPU only): in-focus blur of the
         objective (Gaussian sigma, detector px) and its NA. With an NA, parts
@@ -1237,6 +1304,11 @@ def reconstruct_volume(
         Refine every view's position (in the sheet and across it) against
         the estimate during the fusion: corrects wobble and jitter the
         outline-based estimate misses. GPU only.
+    scatter : bool
+        Scattered light as part of the image model: a broadly blurred copy
+        of each view, strength and width estimated from the light next to
+        the sample (:func:`estimate_scatter`; ``info["scatter"]``). Use
+        with ``background``. GPU only.
     regularizer : "tv" or "hessian"
         Smoothing in the fusion: total variation or Hessian (keeps small
         round objects and ramps, no staircase). GPU only for "hessian".
@@ -1391,7 +1463,7 @@ def reconstruct_volume(
             sheet_from_high=sheet_from_high, camera_flip=camera_flip,
             sheet_rayleigh=sheet_rayleigh, sheet_waist=sheet_waist,
             background=background, register_views=register_views,
-            regularizer=regularizer)
+            regularizer=regularizer, scatter=scatter)
 
     # Post-filter
     if post_filter_sigma > 0:

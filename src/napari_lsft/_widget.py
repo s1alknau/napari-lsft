@@ -201,8 +201,9 @@ class LSFTReconstructionWidget(QWidget):
         self.spin_fusion_iter.setRange(1, 200)
         self.spin_fusion_iter.setValue(15)
         self.spin_fusion_iter.setToolTip(
-            "Richardson-Lucy passes, each over 4 subsets of the angles "
-            "(= 60 single updates). 10-20 is a good range.")
+            "Richardson-Lucy passes, each over 8 subsets of the angles. "
+            "15 is a good default; 25-40 is a little sharper in simulation "
+            "(correlation 0.858 -> 0.871) at 2-3x the time, e.g. overnight.")
         form_geom.addRow("Fusion passes:", self.spin_fusion_iter)
 
         self.spin_fusion_tv = QDoubleSpinBox()
@@ -514,7 +515,7 @@ class LSFTReconstructionWidget(QWidget):
             method=self.combo_method.currentData(),
             sheet_fwhm_px=self.spin_sheet_fwhm.value(),
             fusion_iterations=self.spin_fusion_iter.value(),
-            fusion_subsets=4,
+            fusion_subsets=8,
             fusion_tv=self.spin_fusion_tv.value(),
             fusion_accelerate=self.chk_fusion_accel.isChecked(),
             use_gpu="auto" if self.chk_gpu.isChecked() else "cpu",
