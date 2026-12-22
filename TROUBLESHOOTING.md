@@ -23,10 +23,11 @@ Find the symptom, try the fixes from top to bottom, and **change one thing at a 
 | `uc2rest is not installed` / `pyserial is not installed` | Package missing in napari's environment | `pip install UC2-REST pyserial requests` there |
 | `Could not open COM…` | Port in use, or wrong number | Close the other program, check the port list |
 | No COM port at all | USB plug loose, often after moving cables | ±24 V off, plug USB in again |
-| `MOCK - no board answered` or `Wrong Firmware` | Wrong port, or the board has no LSFT firmware | Set the right port; [flash the firmware](firmware/README.md#build-and-flash) |
+| `MOCK - no board answered` or `Wrong Firmware` | Wrong port, or the board has no LSFT firmware | Set the right port; [flash the firmware](firmware/README.md#install-in-the-browser) |
 | ESP32 opens on another port than requested | UC2-REST found a different board first | Enter the port explicitly |
 | `… did not identify as a UC2 galvo scanner` | The two ports are swapped | Galvo port = the XIAO board (COM7) |
 | `Galvo firmware … reports DAC mapping …` | Galvo firmware does not match the plugin | Flash [`firmware/galvo`](firmware/galvo/). Do not bypass this check, it protects the scanners |
+| Web installer: `Failed to initialize` on the galvo board | The installer's flash helper runs only sometimes on this board | Use the BOOT button and try again, or flash with [esptool `--no-stub`](firmware/galvo/README.md#build-and-flash) |
 
 ## Laser and light sheet
 
