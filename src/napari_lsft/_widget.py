@@ -21,12 +21,14 @@ from qtpy.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
+    QFrame,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -85,8 +87,22 @@ class LSFTReconstructionWidget(QWidget):
         self._init_ui()
 
     def _init_ui(self):
+        # Everything sits in a scroll area: the panel is taller than most
+        # screens, and without it the panel's minimum size is the sum of all
+        # controls, so a floating panel cannot be made smaller.
+        outer = QVBoxLayout()
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.setLayout(outer)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        outer.addWidget(scroll)
+        content = QWidget()
         layout = QVBoxLayout()
-        self.setLayout(layout)
+        content.setLayout(layout)
+        scroll.setWidget(content)
 
         # ---- Title ----
         title = QLabel("<b>LSFT Reconstruction</b>")
