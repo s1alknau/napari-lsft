@@ -938,7 +938,7 @@ class LSFTControlWidget(QWidget):
         self.btn_disconnect_cam.setEnabled(on)
         self.btn_live.setEnabled(on)
         for w in (self.combo_source, self._cam_pick, self._cam_address,
-                  self.combo_binning):
+                  self.combo_scene, self.combo_binning):
             w.setEnabled(not on)
 
     def _stop_live(self):
