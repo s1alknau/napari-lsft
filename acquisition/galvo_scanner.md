@@ -310,7 +310,7 @@ set `dtr = rts = False` on an unopened `serial.Serial()` and only then call
 `open()` — pyserial writes them disabled into the DCB, so open and close pass
 no reset state. `napari_lsft._galvo.open_without_reset()` does this and only
 waits out a boot if the first query goes unanswered. Not yet confirmed on the
-rig; see `firmware/PINOUT.md`, *Reset-free port and boot park*.
+rig; see `firmware/MEASUREMENT_LOG.md`, *Reset-free port and boot park*.
 
 **2. Serial is serviced once per frame, and long commands do not survive.**
 `processSerial()` is called from the render loop, so the reply latency is a

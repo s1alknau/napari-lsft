@@ -1,33 +1,24 @@
 # Galvo box — assembly guide
 
-The galvo box holds all of the rig's electronics in one 3D-printed enclosure (226 × 200 × 106 mm):
+One 3D-printed enclosure (226 × 200 × 106 mm) holds all electronics: the ESP32 on its OSOYOO breakout, the UC2 galvo board, the ULN2003 stepper driver, both galvo drivers, the ±24 V supply and a 40 mm fan. The 24 V → 12 V converter sits outside.
 
-- the ESP32 that switches the lasers and turns the capillary (OSOYOO ESP32 breakout),
-- the UC2 galvo interface board,
-- the ULN2003 stepper driver,
-- the two galvo current drivers,
-- the ±24 V power supply,
-- a 40 mm fan.
+This guide covers the mechanics. Wiring is in the [pin reference](../../firmware/PINOUT.md), the light path in the [LSFT adapter guide](../lsft-adapter/README.md).
 
-The 24 V → 12 V DC/DC converter is not in the box. It is mounted outside, so its adapter plate is not part of this build.
-
-Pin maps and wiring are in [firmware/PINOUT.md](../../firmware/PINOUT.md). This guide covers the mechanical assembly.
+> **Mains voltage:** work on the supply only with the mains plug pulled.
 
 ![Assembled box](images/11_lid.png)
 
-All images are rendered from the CAD model (Autodesk Inventor). The electronics are drawn as coloured blocks, and every printed part is grey or blue-grey. Coordinates are in mm: x runs left to right (0–226), y runs front to back (0 = front), z runs bottom to top. "Front" is the side with the galvo driver openings.
+The images come from the CAD model. Positions are in mm: x from left to right, y from front to back, z upwards. The front is the side with the galvo driver openings.
 
-## Design rules
+## Rules for all screws
 
-- **No heat-set inserts.** Every machine screw goes either into a hex nut (ISO 4032 M3) seated in a printed nut trap, or self-taps into a Ø2.8 mm hole.
-- **Cylinder-head screws only.** Every screw seat is a counterbore for ISO 4762 (DIN 912) socket-head screws, Ø6.5 × 3.2 mm. Where height is tight, a Ø6.5 × 2.2 mm counterbore takes DIN 7984 low-head screws instead. No part uses a countersink.
-- **Self-tapping holes** are Ø2.8 mm with a 0.5 × 45° lead-in chamfer. Start each screw straight and tighten gently, because the thread is formed in plastic and strips if overtightened.
+- Screws go into M3 nuts (ISO 4032) in printed traps, or cut their own thread in Ø2.8 mm holes. There are no heat-set inserts.
+- All seats are counterbores for cylinder heads: DIN 912, or low-head DIN 7984 where noted. Do not use countersunk screws.
+- Start self-tapping screws straight and tighten gently. The plastic thread strips easily.
 
 ## Printed parts
 
-The files in [`stl/`](stl/) are already in print orientation. Every part fits a 256 × 256 × 256 mm bed (Bambu Lab A1).
-
-**Supports:** where a part needs support, use **tree supports** (Bambu Studio: *Support → Type → tree(auto)*). They touch the part only at a few points, come off cleanly, and keep the nut traps and counterbores free.
+The files in [`stl/`](stl/) are already in print orientation and fit a 256 mm bed (Bambu Lab A1). Where a part needs support, use **tree supports**: they keep nut traps and counterbores free.
 
 | File | Part | Qty |
 |---|---|---|
@@ -58,17 +49,10 @@ The files in [`stl/`](stl/) are already in print orientation. Every part fits a 
 | Shelf → enclosure ribs | ISO 4762 M3×12 | ISO 4032 nut in the nut trap | 4 |
 | Lid → enclosure | ISO 4762 M3×10 | ISO 4032 nut in the nut trap | 4 |
 
-You also need:
+Also needed: 4 rubber feet (Ø ≤ 12 mm), 1 cable tie, about 22 M3 nuts. Tools: 2.5 mm hex key, small screwdriver, tweezers.
 
-- 4 self-adhesive rubber feet, Ø ≤ 12 mm,
-- 1 cable tie,
-- about 22 M3 hex nuts (ISO 4032).
-
-Tools: 2.5 mm hex key, a small screwdriver for the board screws, and tweezers or a magnetised screwdriver to drop nuts into the traps.
-
-**M3 × 5 on the boards.** With a 1.6 mm board, an M3×5 engages about 3.4 mm of the boss, of which about 2.9 mm is thread after the chamfer. That is enough for the light boards (OSOYOO, ULN2003). If a screw spins without tightening, replace it with an M3×8: the hole is 9 mm deep.
-
-**PSU screw length.** Only 2 mm heads fit the PSU-adapter counterbores. A 3 mm ISO 4762 head rocks the adapter. The M3×5 reaches 3.2 mm into the PSU. Check the maximum screw depth printed on your supply before using a longer screw.
+- **Board screw spins?** Use M3×8 instead of M3×5. The hole is 9 mm deep.
+- **PSU:** use only low heads (2 mm), a DIN 912 head makes the adapter rock. Before using a longer screw, check the maximum depth printed on the supply.
 
 ---
 
@@ -77,7 +61,7 @@ Tools: 2.5 mm hex key, a small screwdriver for the board screws, and tweezers or
 ![Underside of the enclosure](images/01_enclosure_bottom.png)
 
 1. Remove support material and any stringing from the nut traps.
-2. Stick the four rubber feet into the Ø12 mm foot pockets at the corners. The screw heads on the underside sit in counterbores, so the box stands only on the feet.
+2. Stick the four rubber feet into the corner pockets.
 
 ![Nut traps](images/02_enclosure_nut_traps.png)
 
@@ -85,9 +69,9 @@ Tools: 2.5 mm hex key, a small screwdriver for the board screws, and tweezers or
     - 4 for the lid, near the top of the corner pillars,
     - 4 for the shelf, in the support ribs, about 4 mm below the shelf,
     - 4 for the clamp frame, at the front pillars.
-4. Check that a screw finds each nut: run an M3 screw in through the hole and back out. If a nut is loose, a drop of glue or a strip of tape keeps it in place.
+4. Test every nut with a screw. Fix loose nuts with a drop of glue.
 
-The open areas in the walls have these jobs:
+Openings in the walls:
 
 - **Front window** (top of the front wall): OSOYOO USB and power, UC2 USB, the galvo cables and the stepper motor cable.
 - **Right side:** laser cables.
@@ -107,15 +91,11 @@ The open areas in the walls have these jobs:
 
 ![PSU in place](images/04_psu.png)
 
-The PSU top ends at z = 46 mm, 1 mm below the shelf.
-
 ## Step 3 — Mains cable and cable plate
 
 ![Cable plate at the rear](images/05_cable_plate.png)
 
-The mains cable leaves through the rear cutout. The two-part cable plate closes the cutout around the cable, so it can be fitted with the cable already connected.
-
-1. Connect the mains cable to the PSU (L, N, PE) according to the PSU's label. **Do this with the cable unplugged.**
+1. **Pull the mains plug.** Connect L, N and PE according to the label on the PSU.
 2. Lay the upper and lower halves around the cable (about 8 mm) from the outside, so that the sleeve and the outward guide surround it.
 3. Push the plate into the cutout until the snap arms click on the inside of the wall.
 4. Pull a cable tie through the groove on the inner sleeve and tighten it around the cable as strain relief.
@@ -132,11 +112,11 @@ The mains cable leaves through the rear cutout. The two-part cable plate closes 
     - The 4 outer screws (M3×12 into the nut traps) are optional.
 5. Mount the 40 mm fan on the inside of the left wall: 4 × M3×16 with nuts.
 
-The X driver is drawn red and the Y driver blue. Which mirror each one moves is recorded in [PINOUT.md](../../firmware/PINOUT.md) ("Which mirror is which").
+The X driver is drawn red, the Y driver blue. See [which mirror is which](../../firmware/PINOUT.md#which-mirror-is-which).
 
 ## Step 5 — Adapter plates on the shelf
 
-Mount the boards on the shelf **outside the box**. It is much easier to reach every screw there.
+Mount the boards on the shelf **outside the box**, where every screw is easy to reach.
 
 ![Hole map of the shelf](images/07_shelf_hole_map.png)
 
@@ -150,9 +130,9 @@ Each adapter is fastened with 4 × ISO 4762 M3×8 from above, through the raised
 
 The red **P** holes are the four shelf screws (step 7). Keep them free.
 
-Each adapter's rings line up with grid holes in only one position, so if all four rings sit centred over holes, the adapter is in the right place.
+An adapter is in the right place when all four rings sit centred over holes.
 
-- **ULN2003:** its square 10 × 10 mm pattern also fits rotated. Turn it so the motor cable can run to the front.
+- **ULN2003:** also fits rotated. Turn it so the motor cable can run to the front.
 - **UC2:** orient it so the SMA trigger sockets are at the front, under the lid window.
 
 ![Adapters on the shelf](images/08_shelf_adapters.png)
@@ -177,13 +157,11 @@ The UC2 adapter's bosses are Ø10 mm. If a board hole does not line up, you can 
 
 1. Before the shelf goes in, connect everything that sits under it:
     - PSU outputs → galvo drivers (±24 V).
-    - Signal cables from the UC2 board's `GALVO SIG` headers down to the drivers. Mind the pin-1 note in [PINOUT.md](../../firmware/PINOUT.md).
+    - Signal cables from the UC2 board's `GALVO SIG` headers down to the drivers. **Check pin 1 first**, see [GALVO SIG headers](../../firmware/PINOUT.md#galvo-sig-headers).
 2. Route these cables through the two cut-outs in the shelf.
 3. Lower the shelf onto the support ribs and fix it with 4 × ISO 4762 M3×12 into the nut traps (the red **P** holes in step 5).
 
 ## Step 8 — Cable routing
-
-This is how the rig is cabled now:
 
 | Cable | Exit |
 |---|---|
@@ -203,8 +181,7 @@ This is how the rig is cabled now:
 
 ## Open points
 
-- **PSU height in the model.** The placeholder is 38 mm tall and the real PSU is 39 mm. The 1 mm gap below the shelf already allows for the real height.
-- **Cable plate.** The snap fit and the strain relief have not been tested on a print yet.
+- The snap fit and the strain relief of the cable plate have not been tested on a print yet.
 
 ## Earlier enclosure (Korpus v1)
 
