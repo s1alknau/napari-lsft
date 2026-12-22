@@ -51,6 +51,7 @@ def estimate_scatter(g, thr=0.3, n_views=30):
 
 def estimate_attenuation(cp, g, angles, offset, sheet_sigma, init, settings: FusionSettings,
                          reverse_rotation, n_slices=12, n_passes=6, max_angles=90,
+                         scale=1.0,
                          progress_callback=None):
     """Tissue attenuation (1/px) and its geometry from the data.
 
@@ -61,6 +62,10 @@ def estimate_attenuation(cp, g, angles, offset, sheet_sigma, init, settings: Fus
     sample without attenuation can explain that in every view at once, so
     the misfit has a clear minimum. The two geometry switches are then
     tried at that value.
+
+    ``scale``: how much smaller the frames were made. The attenuations tried
+    are the same per full-resolution pixel; values in and out are per pixel
+    of ``g``.
 
     Returns a dict: ``mu``, ``sheet_from_high``, ``camera_flip`` and
     ``table`` (tried settings and their relative misfit).
@@ -74,7 +79,7 @@ def estimate_attenuation(cp, g, angles, offset, sheet_sigma, init, settings: Fus
     sel = np.arange(0, n_angles, step)
     gg = g[:, sel, :]; aa = np.asarray(angles)[sel]
     table = []
-    grid = [0.0, 0.01, 0.02, 0.03, 0.045, 0.065, 0.09]
+    grid = [mu / scale for mu in (0.0, 0.01, 0.02, 0.03, 0.045, 0.065, 0.09)]
     n_runs = [len(grid) + 3]  # grows if a geometry switch wins
     if progress_callback:
         progress_callback(0, n_runs[0])

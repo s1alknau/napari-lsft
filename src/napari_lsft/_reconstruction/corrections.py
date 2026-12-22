@@ -50,6 +50,7 @@ def estimate_wobble(
     angle_stop: float,
     max_shift: Optional[int] = None,
     n_bands: int = 11,
+    scale: float = 1.0,
 ) -> Dict[str, object]:
     """Per-frame in-plane shift of the sample against the rotation axis.
 
@@ -74,6 +75,9 @@ def estimate_wobble(
     can be corrected: movement across the sheet changes *which* plane is
     seen, and no shift brings that back. A scan of less than half a turn is
     too short to tell the two apart: nothing is corrected.
+
+    ``scale``: how much smaller the frames were made; only ``info`` uses it,
+    to speak of full-resolution pixels.
     """
     data = np.asarray(data, dtype=np.float32)
     n_angles, n_x, n_y = data.shape
@@ -103,7 +107,8 @@ def estimate_wobble(
     u = np.clip(u - u.mean(), -0.1 * n_y, 0.1 * n_y)
     rms = float(np.sqrt(np.mean(u ** 2)))
     return {"shifts": u, "applied": True, "rms": rms,
-            "info": f"wobble rms {rms:.2f} px, peak {np.abs(u).max():.2f} px"}
+            "info": (f"wobble rms {rms / scale:.2f} px, "
+                     f"peak {np.abs(u).max() / scale:.2f} px")}
 
 
 def normalize_intensity(

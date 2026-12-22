@@ -59,14 +59,16 @@ def fuse_volume(
     report: dict,
     reverse_rotation: bool = False,
     n_workers: int = 4,
+    scale: float = 1.0,
     progress_callback=None,
     estimate_callback=None,
 ) -> np.ndarray:
     """Fuse a raw stack ``(n_angles, n_x, n_y)``, starting from the direct
     result ``init`` ``(n_x, N, N)``, which also sets the output size.
 
-    ``sheet_sigma`` is in pixels of ``data`` (which may be downsampled). What
-    was measured and used goes into ``report``.
+    ``sheet_sigma`` and the lengths in ``settings`` are in pixels of ``data``,
+    which may have been made ``scale`` times smaller. What was measured goes
+    into ``report``, in full-resolution pixels.
     """
     N = init.shape[1]
     g = _straighten(np.asarray(data, dtype=np.float64), tilt)
@@ -77,7 +79,8 @@ def fuse_volume(
 
     scatter = (0.0, 0.0)
     if settings.scatter:
-        report["scatter"] = scatter = estimate_scatter(g)
+        scatter = estimate_scatter(g)
+        report["scatter"] = (scatter[0], scatter[1] / scale)
 
     if settings.optics.attenuation == "auto":
         # The CPU version does not model it: nothing to measure then.
@@ -87,9 +90,11 @@ def fuse_volume(
                          camera_flip=settings.optics.camera_flip)
         else:
             found = estimate_attenuation(cp, g, angles, offset, sheet_sigma, init,
-                                         settings, reverse_rotation,
+                                         settings, reverse_rotation, scale=scale,
                                          progress_callback=estimate_callback)
-            report["attenuation"] = found
+            report["attenuation"] = dict(
+                found, mu=found["mu"] * scale,
+                table=[(mu * scale, *rest) for mu, *rest in found["table"]])
         settings = replace(settings, optics=replace(
             settings.optics, attenuation=found["mu"],
             sheet_from_high=found["sheet_from_high"], camera_flip=found["camera_flip"]))

@@ -71,7 +71,10 @@ def reconstruct_volume(
     output_size : int, optional
         Output YZ slice size. Defaults to n_y_lab.
     downsample : float
-        Downsample factor (< 1 reduces resolution for speed).
+        Downsample factor (< 1 reduces resolution for speed). Everything
+        else given or reported in pixels means full-resolution pixels and is
+        converted here -- except ``output_size`` and the two filter sigmas,
+        which are in pixels of the smaller frames and volume.
     interpolation_order : int
         Spline order for interpolation (1=linear, 3=cubic).
     pre_filter_sigma : float
@@ -97,13 +100,19 @@ def reconstruct_volume(
     _check_shape(data)
     report = info if info is not None else {}
 
+    scale = 1.0  # of a pixel's coordinates, by the rounded size of the frames
     if downsample < 1.0:
         from skimage.transform import rescale
+        full_x, full_y = data.shape[1:]
         data = np.stack([
             rescale(frame, downsample, anti_aliasing=True, preserve_range=True)
             for frame in data
         ]).astype(np.float32)
-        center_offset *= downsample
+        scale = data.shape[2] / full_y
+        # Pixels are counted by their centres, which move when they grow.
+        center_offset = _offset_in_smaller_pixels(center_offset, scale)
+        # Pixels per row: the same, but for the rounding of the two sizes.
+        axis_tilt *= scale / (data.shape[1] / full_x)
     else:
         data = data.copy()
     n_angles, n_x, n_y = data.shape
@@ -113,7 +122,7 @@ def reconstruct_volume(
 
     data, offset, tilt = _correct_frames(
         data, angle_start, angle_stop, float(center_offset), float(axis_tilt),
-        auto_center, correct_wobble, normalize, steps, report)
+        auto_center, correct_wobble, normalize, steps, report, scale)
 
     if pre_filter_sigma > 0:
         data = gaussian_filter1d(data, pre_filter_sigma, axis=2)
@@ -142,8 +151,8 @@ def reconstruct_volume(
             f"TV {fusion.smoothing:g}{', accelerated' if fusion.accelerate else ''}")
         volume = fuse_volume(
             data, angles, offset, tilt,
-            float(fusion.sheet_fwhm_px) * min(downsample, 1.0) / 2.3548, volume,
-            fusion, report, reverse_rotation, n_workers,
+            float(fusion.sheet_fwhm_px) * scale / 2.3548, volume,
+            fusion.scaled(scale), report, reverse_rotation, n_workers, scale=scale,
             progress_callback=steps.step("fusion", "Multi-view fusion, step", announce=False),
             estimate_callback=steps.step("attenuation", "Estimating tissue attenuation, test",
                                          announce=False))
@@ -160,6 +169,16 @@ def reconstruct_volume(
         volume = volume / top
     steps.done()
     return volume
+
+
+def _offset_in_smaller_pixels(offset: float, scale: float) -> float:
+    """The axis offset in frames made ``scale`` times smaller."""
+    return offset * scale - (1.0 - scale) / 2.0
+
+
+def _offset_in_full_pixels(offset: float, scale: float) -> float:
+    """The way back."""
+    return (offset + (1.0 - scale) / 2.0) / scale
 
 
 def _check_shape(data: np.ndarray) -> None:
@@ -197,9 +216,11 @@ def _shares_of_time(auto_center, correct_wobble, normalize, fusion) -> dict:
 
 
 def _correct_frames(data, angle_start, angle_stop, offset, tilt, auto_center,
-                    correct_wobble, normalize, steps: Progress, report: dict):
+                    correct_wobble, normalize, steps: Progress, report: dict,
+                    scale: float = 1.0):
     """Find the axis, take out wobble and brightness changes: ``(data,
-    offset, tilt)``. Changes ``data``."""
+    offset, tilt)``. Changes ``data``. ``scale``: how much smaller the frames
+    were made; what goes into ``report`` is in full-resolution pixels."""
     def find_axis(remark=""):
         ax = estimate_rotation_axis(data, angle_start, angle_stop)
         report["axis_method"] = ax["method"] + remark
@@ -212,13 +233,13 @@ def _correct_frames(data, angle_start, angle_stop, offset, tilt, auto_center,
 
     if correct_wobble:
         steps.step("wobble", "Measuring wobble")
-        wobble = estimate_wobble(data, angle_start, angle_stop)
+        wobble = estimate_wobble(data, angle_start, angle_stop, scale=scale)
         report["wobble"] = wobble["info"]
         if wobble["applied"]:
             for i, s in enumerate(wobble["shifts"]):
                 if abs(s) > 1e-3:
                     data[i] = nd_shift(data[i], (0.0, -s), order=1, mode="nearest")
-            report["wobble_shifts_px"] = wobble["shifts"]
+            report["wobble_shifts_px"] = wobble["shifts"] / scale
             if auto_center:  # once more, on the corrected frames
                 offset, tilt = find_axis(" (after wobble)")
 
@@ -227,7 +248,7 @@ def _correct_frames(data, angle_start, angle_stop, offset, tilt, auto_center,
         data, evened = normalize_intensity(data, offset, tilt)
         report["normalize"] = evened["info"]
 
-    report["axis_offset_px"] = offset
+    report["axis_offset_px"] = _offset_in_full_pixels(offset, scale)
     report["axis_tilt_px_per_row"] = tilt
     return data, offset, tilt
 

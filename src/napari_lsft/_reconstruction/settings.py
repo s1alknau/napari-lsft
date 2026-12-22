@@ -1,6 +1,6 @@
 """The multi-view fusion's settings, in one place with their meaning."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Union
 
 
@@ -9,7 +9,7 @@ class Optics:
     """What blurs and dims the images, beyond the sheet's thickness.
 
     All of it is modelled on the GPU only; 0 = not modelled. Lengths are in
-    detector pixels.
+    detector pixels at full resolution; ``scaled`` converts them.
     """
 
     #: In-focus blur of the objective (Gaussian sigma).
@@ -31,6 +31,17 @@ class Optics:
     #: with Rayleigh length ``sheet_rayleigh`` (0 = the same everywhere).
     sheet_rayleigh: float = 0.0
     sheet_waist: float = 0.0
+
+    def scaled(self, scale: float) -> "Optics":
+        """The same optics in the pixels of frames made ``scale`` times
+        smaller. The NA is a ratio and stays."""
+        return replace(
+            self,
+            det_blur_px=self.det_blur_px * scale,
+            attenuation=(self.attenuation if self.attenuation == "auto"
+                         else self.attenuation / scale),
+            sheet_rayleigh=self.sheet_rayleigh * scale,
+            sheet_waist=self.sheet_waist * scale)
 
 
 @dataclass(frozen=True)
@@ -72,6 +83,11 @@ class FusionSettings:
     #: "gpu" (CUDA, through CuPy), "cpu", or "auto": GPU if there is one.
     device: str = "auto"
     optics: Optics = field(default_factory=Optics)
+
+    def scaled(self, scale: float) -> "FusionSettings":
+        """For frames made ``scale`` times smaller (see ``Optics.scaled``)."""
+        return replace(self, sheet_fwhm_px=float(self.sheet_fwhm_px) * scale,
+                       optics=self.optics.scaled(scale))
 
     def __post_init__(self):
         if self.device not in ("auto", "gpu", "cpu"):

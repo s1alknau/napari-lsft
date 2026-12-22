@@ -22,6 +22,10 @@ class OutputSettings(FormWidget):
         self.spin_downsample.setRange(0.05, 1.0)
         self.spin_downsample.setValue(1.0)
         self.spin_downsample.setSingleStep(0.1)
+        self.spin_downsample.setToolTip(
+            "Makes the frames smaller first: 0.5 = half the size, about 8 times "
+            "less volume. Leave all other settings as they are for full "
+            "resolution; they are converted.")
         self.form.addRow("Downsample:", self.spin_downsample)
 
         self.combo_interp = QComboBox()

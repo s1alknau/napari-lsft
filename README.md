@@ -92,7 +92,7 @@ The input should be a 3D array of shape `(n_angles, n_x, n_y)`:
 | Center offset | Rotation axis offset from detector center (pixels) |
 | Auto-center | Automatically estimate center of rotation |
 | Output size | Reconstructed slice size (auto = same as n_y) |
-| Downsample | Spatial downsampling factor (< 1 for faster preview) |
+| Downsample | Spatial downsampling factor (< 1 for faster preview); the axis and optics settings stay in full-resolution pixels |
 | Interpolation | Linear (fast) or Cubic (quality) |
 | Pre-filter σ | Gaussian smoothing on sinograms before reconstruction |
 | Post-filter σ | Gaussian smoothing on reconstructed volume |

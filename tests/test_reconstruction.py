@@ -117,6 +117,31 @@ def test_full_image_model_on_the_gpu():
     assert "mu" in info["attenuation"] and "scatter" in info
 
 
+def test_settings_follow_the_downsampling():
+    """Everything is given in full-resolution pixels, whatever the size."""
+    half = FusionSettings(sheet_fwhm_px=8, optics=Optics(
+        det_blur_px=2, det_na=0.2, attenuation=0.01, sheet_rayleigh=100,
+        sheet_waist=-30)).scaled(0.5)
+    assert half.sheet_fwhm_px == 4
+    assert half.optics == Optics(det_blur_px=1, det_na=0.2, attenuation=0.02,
+                                 sheet_rayleigh=50, sheet_waist=-15)
+    assert Optics(attenuation="auto").scaled(0.5).attenuation == "auto"
+
+
+@pytest.mark.parametrize("downsample", [1.0, 0.5, 0.6])
+def test_axis_in_full_pixels_at_any_size(downsample):
+    data = scan(180, axis_offset=3.0, axis_tilt=0.1)
+    info = {}
+    found = reconstruct_volume(data, 0, 360, downsample=downsample, info=info)
+    # 3 px from the centre of the pixels, which is at -0.5 here.
+    assert abs(info["axis_offset_px"] - 2.5) < 0.3, info
+    assert abs(info["axis_tilt_px_per_row"] - 0.1) < 0.03, info
+    given = reconstruct_volume(data, 0, 360, downsample=downsample, auto_center=False,
+                               center_offset=2.5, axis_tilt=0.1, info=info)
+    assert abs(info["axis_offset_px"] - 2.5) < 1e-6
+    assert match(given, found) > 0.99
+
+
 def test_settings_are_checked():
     with pytest.raises(ValueError, match="device"):
         FusionSettings(device="tpu")
