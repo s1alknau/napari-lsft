@@ -149,7 +149,7 @@ Work in this order. Each step relies on the one before.
 
 **Before you start**
 
-- The [galvo box](../galvo-box/README.md) is wired and the [firmware](../../firmware/README.md) is flashed.
+- The [galvo box](../galvo-box/README.md) is wired and the [firmware](../../firmware/README.md#install-in-the-browser) is installed on both boards.
 - Hood off, focus lens slide and chamber **not** fitted.
 - With ±24 V **off**, plug in both galvo cables and lead them straight out for the first 30 mm. They stay plugged in from now on.
 - Galvo drivers on, mirrors at rest: **OFF - mirrors to rest** in the plugin.

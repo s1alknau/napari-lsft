@@ -4,6 +4,22 @@ This firmware switches the **lasers** and turns the **capillary**. It speaks the
 
 The **light sheet** is driven by a second board, the UC2 galvo board, with its own firmware in [`galvo/`](galvo/).
 
+## Install in the browser
+
+This is the quickest way. It needs Chrome or Edge and a USB cable, nothing else.
+
+| Board | Function | Installer |
+|---|---|---|
+| ESP32 NodeMCU | Lasers and capillary rotation | [**Install the ESP32 firmware**](https://s1alknau.github.io/Nematostella-time-series/installer.html?board=lsft) |
+| UC2 galvo board (XIAO ESP32-S3) | Light sheet sweep | [**Install the galvo firmware**](https://s1alknau.github.io/Nematostella-time-series/installer.html?board=lsft-galvo) |
+
+1. Close napari and ImSwitch. Only one program can use the port.
+2. **Galvo board: switch ±24 V off first.** Leave it off until the board has restarted.
+3. Open the installer from the table. The board is already selected.
+4. Click **Connect & Install** and choose the port.
+
+On this rig's galvo board the browser method works only sometimes. If it stops at "Failed to initialize", hold BOOT, press RESET and try again, or use the [esptool command](galvo/README.md#build-and-flash).
+
 ## Hardware
 
 | Part | This rig |
@@ -20,13 +36,7 @@ Pins are listed in [PINOUT.md](PINOUT.md) and set in [`src/config.h`](src/config
 
 ## Build and flash
 
-Close napari and ImSwitch first. Only one program can use the port.
-
-**In the browser** (Chrome or Edge, nothing to install): open the [web installer](https://s1alknau.github.io/Nematostella-time-series/installer.html), choose *ESP32 NodeMCU — lasers & capillary rotation* and click **Connect & Install**.
-
-The installer also offers *UC2 galvo board — light sheet sweep*. Switch ±24 V off before you flash it. On this rig's board this method works only sometimes. If it stops at "Failed to initialize", use the [esptool command](galvo/README.md#build-and-flash).
-
-**With [PlatformIO](https://platformio.org/):**
+Only needed if you change the code. Close napari and ImSwitch, then flash with [PlatformIO](https://platformio.org/):
 
 ```bash
 cd firmware
