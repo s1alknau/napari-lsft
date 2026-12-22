@@ -2,7 +2,9 @@
 
 The adapter holds the whole light path on one 127.5 × 85.5 mm plate that drops into the microscope stage like a well plate. The fibre enters at the edge, two galvo mirrors steer the beam, and a lens focuses it into the capillary. The microscope objective looks up from below.
 
-![Exploded view](images/01_overview_exploded.png)
+![Animation: the parts of the adapter are assembled one after another](images/01_assembly_animation.webp)
+
+*Assembly in the order of this guide. [Still image with all part names](images/01_overview_exploded.png).*
 
 > **Status:** this guide describes CAD revision 6e. Parts of this set have not been printed and tested together yet, see [Open points](#open-points).
 
