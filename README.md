@@ -106,3 +106,16 @@ The input should be a 3D array of shape `(n_angles, n_x, n_y)`:
 ## License
 
 BSD-3-Clause
+
+## Daheng camera
+
+USB 3 cameras from Daheng (tested against a stand-in for the MER2-630-60U3M, not
+yet on the real camera) work without ImSwitch. Install the *Galaxy Windows SDK*
+from daheng-imaging.com; nothing has to be installed with pip. In the control
+panel choose **Daheng camera (USB 3)** as source: connected cameras are listed,
+**Search** looks again. Only one program can use a camera at a time, so close
+ImSwitch and Galaxy Viewer first.
+
+Every image is triggered after the capillary has stopped turning. Start with
+4 x 4 binning: the volume needs the image width squared, so a full 3088 x 2064
+image would make a volume of about 80 GB.

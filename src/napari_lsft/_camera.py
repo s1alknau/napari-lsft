@@ -14,13 +14,15 @@ image origin is swappable:
 
 Use :func:`make_frame_source` to pick one by name.
 
-Only numpy is always required; ``requests`` (HTTP), ``gxipy`` (Daheng) and
+Only numpy is always required; ``requests`` (HTTP), ``gxipy`` (Daheng, taken
+from the installed Galaxy SDK) and
 ``python-socketio`` + ``msgpack`` (stream) are imported lazily.
 """
 
 from __future__ import annotations
 
 import io
+import threading
 from abc import ABC, abstractmethod
 from typing import Callable, Optional
 
@@ -127,50 +129,225 @@ class ImSwitchHTTPSource(FrameSource):
 # Daheng camera directly (gxipy) - no ImSwitch needed
 # --------------------------------------------------------------------------- #
 
-class GxipySource(FrameSource):
-    """Grab frames straight from a Daheng camera via the Galaxy ``gxipy`` SDK.
+def _import_gxipy():
+    """Daheng's ``gxipy``, from the environment or the installed Galaxy SDK.
 
-    Requires the Daheng Galaxy SDK/driver installed on the system plus
-    ``pip install gxipy``. ``index`` is 1-based in gxipy's device list.
+    ``gxipy`` is not on PyPI: it comes as a folder in the SDK's Python samples,
+    so it is loaded from there. It also imports ``numpy.compat``, which newer
+    numpy versions no longer have; a stand-in is offered during the import.
+    """
+    import importlib.util
+    import os
+    import sys
+    import types
+
+    if "gxipy" in sys.modules:
+        return sys.modules["gxipy"]
+    if importlib.util.find_spec("gxipy") is None:
+        roots = [os.environ.get("GALAXY_SDK_DEVELOPMENT"),
+                 r"C:\Program Files\Daheng Imaging\GalaxySDK\Development"]
+        for root in filter(None, roots):
+            path = os.path.join(root, "Samples", "Python")
+            if os.path.isdir(os.path.join(path, "gxipy")):
+                sys.path.append(path)
+                break
+        else:
+            raise RuntimeError(
+                "The Daheng Galaxy SDK is not installed. Get 'Galaxy Windows "
+                "SDK' from daheng-imaging.com, install it and restart napari.")
+    shim = None
+    try:
+        import numpy.compat  # noqa: F401
+    except ImportError:
+        shim = types.ModuleType("numpy.compat")
+        shim.long = int
+        sys.modules["numpy.compat"] = shim
+    try:
+        import gxipy
+    finally:
+        if shim is not None:
+            sys.modules.pop("numpy.compat", None)
+    return gxipy
+
+
+def list_daheng_cameras() -> list:
+    """Daheng cameras connected right now.
+
+    One dict each: ``model``, ``sn`` and ``free`` (False while another
+    program, such as ImSwitch or Galaxy Viewer, has it open).
+    """
+    gx = _import_gxipy()
+    _num, infos = gx.DeviceManager().update_device_list()
+    return [dict(model=d["model_name"], sn=d["sn"],
+                 free=d["access_status"] != gx.GxAccessStatus.NOACCESS)
+            for d in infos or []]
+
+
+class GxipySource(FrameSource):
+    """Grab frames straight from a Daheng camera (Galaxy SDK, no ImSwitch).
+
+    Every frame is triggered by software: exposure starts when
+    :meth:`get_frame` is called. A free-running camera would hand out a
+    buffered frame instead, possibly exposed before the capillary had turned
+    to the current angle.
+
+    Parameters
+    ----------
+    sn : str, optional
+        Serial number; default is the first camera found.
+    exposure_us, gain_db : float, optional
+        None keeps the camera's own value.
+    binning : int
+        1, 2 or 4: pixels averaged in both directions.
     """
 
-    def __init__(self, index: int = 1, exposure_us: Optional[float] = None):
-        self.index = index
+    def __init__(self, sn: Optional[str] = None,
+                 exposure_us: Optional[float] = None,
+                 gain_db: Optional[float] = None, binning: int = 1):
+        self.sn = sn
         self.exposure_us = exposure_us
-        self._mgr = None
+        self.gain_db = gain_db
+        self.binning = int(binning)
+        self.model = ""
+        self._mgr = None  # must outlive the camera: it closes the library
         self._cam = None
+        self._features = None
+        self._lock = threading.RLock()
 
+    # ---- features ----
+    def _set(self, kind: str, name: str, value, required: bool = False) -> bool:
+        """Set a camera feature; optional ones may be missing on a model."""
+        f = self._features
+        try:
+            if not (f.is_implemented(name) and f.is_writable(name)):
+                raise RuntimeError("not available")
+            getattr(f, f"get_{kind}_feature")(name).set(value)
+            return True
+        except Exception as e:  # noqa: BLE001 - the SDK has many own types
+            if required:
+                raise RuntimeError(f"{self.model}: cannot set {name}: {e}") from e
+            return False
+
+    def _get(self, kind: str, name: str, default=None):
+        try:
+            return getattr(self._features, f"get_{kind}_feature")(name).get()
+        except Exception:  # noqa: BLE001
+            return default
+
+    def _range(self, name: str):
+        r = self._features.get_float_feature(name).get_range()
+        return float(r["min"]), float(r["max"])
+
+    def set_exposure(self, us: float) -> float:
+        """Exposure in microseconds, kept within the camera's range."""
+        with self._lock:
+            lo, hi = self._range("ExposureTime")
+            self.exposure_us = min(max(float(us), lo), hi)
+            self._set("float", "ExposureTime", self.exposure_us, required=True)
+        return self.exposure_us
+
+    def set_gain(self, db: float) -> float:
+        with self._lock:
+            lo, hi = self._range("Gain")
+            self.gain_db = min(max(float(db), lo), hi)
+            self._set("float", "Gain", self.gain_db, required=True)
+        return self.gain_db
+
+    # ---- life cycle ----
     def open(self):
-        import gxipy as gx  # lazy
+        gx = _import_gxipy()
         self._mgr = gx.DeviceManager()
-        dev_num, _ = self._mgr.update_device_list()
-        if dev_num == 0:
-            raise RuntimeError("No Daheng (gxipy) camera found.")
-        self._cam = self._mgr.open_device_by_index(self.index)
-        if self.exposure_us is not None:
-            try:
-                self._cam.ExposureTime.set(self.exposure_us)
-            except Exception:
-                pass
-        self._cam.stream_on()
+        num, infos = self._mgr.update_device_list()
+        if not num:
+            self._mgr = None
+            raise RuntimeError(
+                "No Daheng camera found. Check the USB 3 cable and close "
+                "other programs that use the camera.")
+        info = next((d for d in infos if self.sn in (None, d["sn"])), None)
+        if info is None:
+            self._mgr = None
+            raise RuntimeError(f"Daheng camera {self.sn} is not connected.")
+        self.sn, self.model = info["sn"], info["model_name"]
+        try:
+            self._cam = self._mgr.open_device_by_sn(self.sn)
+            self._features = self._cam.get_remote_device_feature_control()
+            self._configure()
+            self._cam.stream_on()
+        except Exception:
+            self.close()
+            raise
         return self
 
+    def _configure(self):
+        # Same brightness for the same light in every frame.
+        for name in ("ExposureAuto", "GainAuto"):
+            self._set("enum", name, "Off")
+        self._set("bool", "GammaEnable", False)
+        # Binning first, then the full field: the largest width depends on it.
+        for name in ("BinningHorizontalMode", "BinningVerticalMode"):
+            self._set("enum", name, "Average")
+        for name in ("BinningHorizontal", "BinningVertical"):
+            self._set("int", name, self.binning, required=self.binning > 1)
+        for off, size in (("OffsetX", "Width"), ("OffsetY", "Height")):
+            self._set("int", off, 0)
+            try:
+                top = self._features.get_int_feature(size).get_range()["max"]
+                self._set("int", size, int(top))
+            except Exception:  # noqa: BLE001 - keep the size it has
+                pass
+        for fmt in ("Mono16", "Mono12", "Mono10", "Mono8"):
+            if self._set("enum", "PixelFormat", fmt):
+                break
+        self._set("enum", "AcquisitionMode", "Continuous")
+        self._set("enum", "TriggerSelector", "FrameStart")
+        self._set("enum", "TriggerMode", "On", required=True)
+        self._set("enum", "TriggerSource", "Software", required=True)
+        if self.exposure_us is not None:
+            self.set_exposure(self.exposure_us)
+        else:
+            self.exposure_us = self._get("float", "ExposureTime")
+        if self.gain_db is not None:
+            self.set_gain(self.gain_db)
+
+    @property
+    def frame_shape(self):
+        """``(height, width)`` in pixels, binning included."""
+        return (int(self._get("int", "Height", 0)), int(self._get("int", "Width", 0)))
+
+    def describe(self) -> str:
+        h, w = self.frame_shape
+        fmt = self._get("enum", "PixelFormat", "")
+        if isinstance(fmt, (tuple, list)):
+            fmt = next((x for x in fmt if isinstance(x, str)), "")
+        return f"{self.model}, SN {self.sn}, {w} x {h} px {fmt}".rstrip()
+
     def get_frame(self) -> np.ndarray:
-        raw = self._cam.data_stream[0].get_image()
-        if raw is None:
-            raise RuntimeError("gxipy: no image acquired (timeout).")
-        arr = raw.get_numpy_array()
-        if arr is None:
-            raise RuntimeError("gxipy: failed to convert image to numpy.")
-        return np.asarray(arr)
+        with self._lock:
+            if self._cam is None:
+                raise RuntimeError("The Daheng camera is not connected.")
+            stream = self._cam.data_stream[0]
+            timeout = int((self.exposure_us or 0) / 1000 + 2000)
+            for _ in range(3):  # a frame can arrive incomplete over USB
+                stream.flush_queue()
+                self._features.get_command_feature("TriggerSoftware").send_command()
+                raw = stream.get_image(timeout)
+                arr = None if raw is None else raw.get_numpy_array()
+                if arr is not None:
+                    return np.array(arr)  # the SDK's own array is read-only
+            raise RuntimeError(
+                f"{self.model}: no complete image after 3 tries. Check that it "
+                "is on a USB 3 port, with a good cable.")
 
     def close(self):
-        try:
-            if self._cam is not None:
-                self._cam.stream_off()
-                self._cam.close_device()
-        finally:
-            self._cam = None
+        with self._lock:
+            cam, self._cam = self._cam, None
+            self._features = None
+            if cam is not None:
+                for step in (cam.stream_off, cam.close_device):
+                    try:
+                        step()
+                    except Exception:  # noqa: BLE001 - e.g. cable pulled
+                        pass
             self._mgr = None
 
 

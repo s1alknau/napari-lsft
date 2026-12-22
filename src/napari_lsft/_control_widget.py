@@ -12,12 +12,15 @@ optionally the reconstructed 3D volume) is shown in the napari viewer.
 
 from __future__ import annotations
 
+import threading
 from typing import Optional
 
 import numpy as np
+import psutil
 from napari.utils.notifications import show_info
 from qtpy.QtCore import QThread, Signal
 from qtpy.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -35,7 +38,7 @@ from qtpy.QtWidgets import (
 )
 
 from ._acquire import acquire_stack
-from ._camera import make_frame_source
+from ._camera import list_daheng_cameras, make_frame_source
 from ._galvo import (DAC_CODE_MAX, DAC_CODE_MIN, DAC_FULL_CODE,
                      DAC_NEG_FULL_CODE, DAC_V_PER_CODE, DAC_ZERO_CODE,
                      GALVO_MAX_JUMP_CODES, GALVO_MAX_SLEW_CODES_PER_MS,
@@ -127,6 +130,42 @@ class AcquisitionWorker(QThread):
             self.error.emit(f"{e}\n{traceback.format_exc()}")
 
 
+class LiveWorker(QThread):
+    """Frames from the camera, as fast as the viewer takes them."""
+
+    frame = Signal(object)
+    error = Signal(str)
+
+    def __init__(self, source):
+        super().__init__()
+        self.source = source
+        self._stop = False
+        self._taken = threading.Event()
+
+    def run(self):
+        while not self._stop:
+            try:
+                img = np.asarray(self.source.get_frame())
+            except Exception as e:  # noqa: BLE001
+                if not self._stop:
+                    self.error.emit(str(e))
+                return
+            self._taken.clear()
+            self.frame.emit(img)
+            # Not faster than shown (or frames pile up), and at most 30 fps.
+            self.msleep(33)
+            while not self._stop and not self._taken.wait(0.1):
+                pass
+
+    def taken(self):
+        self._taken.set()
+
+    def stop(self):
+        self._stop = True
+        self._taken.set()
+        self.wait()
+
+
 # --------------------------------------------------------------------------- #
 # Main control widget
 # --------------------------------------------------------------------------- #
@@ -141,7 +180,11 @@ class LSFTControlWidget(QWidget):
         self.galvo: Optional[GalvoScanner] = None
         self.source = None
         self._worker: Optional[AcquisitionWorker] = None
+        self._live: Optional[LiveWorker] = None
         self._build_ui()
+        app = QApplication.instance()
+        if app is not None:  # a running thread must not outlive napari
+            app.aboutToQuit.connect(self._close_camera)
         slow_tooltips(self)
 
     # ------------------------------------------------------------------ #
@@ -236,34 +279,100 @@ class LSFTControlWidget(QWidget):
         grp.setLayout(form)
 
         self.combo_source = QComboBox()
-        self.combo_source.addItems(["imswitch-http", "imswitch-stream", "gxipy",
-                                    "simulated"])
+        for text, kind in (("ImSwitch (single images)", "imswitch-http"),
+                           ("ImSwitch (stream)", "imswitch-stream"),
+                           ("Daheng camera (USB 3)", "gxipy"),
+                           ("Simulated", "simulated")):
+            self.combo_source.addItem(text, kind)
         form.addRow("Source:", self.combo_source)
+
+        # ImSwitch: where it runs.
         self.edit_cam_host = QLineEdit("127.0.0.1")
         self.spin_cam_port = QSpinBox()
         self.spin_cam_port.setRange(1, 65535)
         self.spin_cam_port.setValue(8001)
-        row = QHBoxLayout()
+        self._cam_address = set_role(QWidget(), "plain")
+        row = QHBoxLayout(self._cam_address)
+        row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(self.edit_cam_host, 3)
         row.addWidget(self.spin_cam_port, 2)
-        self._cam_address = QWidget()
-        row.setContentsMargins(0, 0, 0, 0)
-        self._cam_address.setLayout(row)
         self._cam_address.setToolTip("Address and port of ImSwitch.")
         lbl_address = QLabel("ImSwitch at:")
         form.addRow(lbl_address, self._cam_address)
 
-        def show_address(*_):
-            on = self.combo_source.currentText().startswith("imswitch")
-            self._cam_address.setVisible(on)
-            lbl_address.setVisible(on)
-        self.combo_source.currentIndexChanged.connect(show_address)
-        self.btn_connect_cam = QPushButton("Connect")
-        self.btn_connect_cam.clicked.connect(self._connect_camera)
-        form.addRow("", self.btn_connect_cam)
+        # Daheng: which one, and its settings.
+        self.combo_cam = QComboBox()
+        self.combo_cam.setToolTip("Daheng cameras found on this computer.")
+        self.btn_cam_search = button("Search", self._search_cameras)
+        self._cam_pick = set_role(QWidget(), "plain")
+        row = QHBoxLayout(self._cam_pick)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.combo_cam, 1)
+        row.addWidget(self.btn_cam_search)
+        lbl_pick = QLabel("Camera:")
+        form.addRow(lbl_pick, self._cam_pick)
+        self.combo_binning = QComboBox()
+        for n, text in ((1, "1 x 1 (full resolution)"), (2, "2 x 2"), (4, "4 x 4")):
+            self.combo_binning.addItem(text, n)
+        self.combo_binning.setCurrentIndex(2)
+        self.combo_binning.setToolTip(
+            "Averages neighbouring pixels in the camera: less noise and much "
+            "less data. The reconstructed volume shrinks by 64 at 4 x 4. Set "
+            "before connecting.")
+        lbl_binning = QLabel("Binning:")
+        form.addRow(lbl_binning, self.combo_binning)
+        self.spin_exposure = QDoubleSpinBox()
+        self.spin_exposure.setRange(0.01, 1000.0)
+        self.spin_exposure.setDecimals(2)
+        self.spin_exposure.setValue(50.0)
+        self.spin_exposure.setSuffix(" ms")
+        self.spin_exposure.setKeyboardTracking(False)
+        self.spin_exposure.setToolTip(
+            "Exposure of one image. Use a whole number of sweeps of the light "
+            "sheet (at 200 Hz: multiples of 5 ms), otherwise a rolling-shutter "
+            "camera shows bright and dark stripes.")
+        self.spin_exposure.valueChanged.connect(self._camera_settings_changed)
+        lbl_exposure = QLabel("Exposure:")
+        form.addRow(lbl_exposure, self.spin_exposure)
+        self.spin_gain = QDoubleSpinBox()
+        self.spin_gain.setRange(0.0, 24.0)
+        self.spin_gain.setDecimals(1)
+        self.spin_gain.setSuffix(" dB")
+        self.spin_gain.setKeyboardTracking(False)
+        self.spin_gain.setToolTip(
+            "Amplification in the camera. Brightens the noise as well: raise "
+            "exposure or laser power first.")
+        self.spin_gain.valueChanged.connect(self._camera_settings_changed)
+        lbl_gain = QLabel("Gain:")
+        form.addRow(lbl_gain, self.spin_gain)
+
+        row = QHBoxLayout()
+        self.btn_connect_cam = button("Connect", self._connect_camera)
+        self.btn_disconnect_cam = button("Disconnect", self._disconnect_camera)
+        self.btn_live = button("Live")
+        self.btn_live.setCheckable(True)
+        self.btn_live.setToolTip(
+            "Shows the camera image continuously. Does not switch any light.")
+        self.btn_live.toggled.connect(self._live_toggled)
+        for b in (self.btn_connect_cam, self.btn_disconnect_cam, self.btn_live):
+            row.addWidget(b)
+        form.addRow(row)
         self.lbl_cam = QLabel(status_text("off", "Not connected"))
         self.lbl_cam.setWordWrap(True)
-        form.addRow("", self.lbl_cam)
+        form.addRow(self.lbl_cam)
+
+        def show_fields(*_):
+            kind = self.combo_source.currentData()
+            for w in (lbl_address, self._cam_address):
+                w.setVisible(kind.startswith("imswitch"))
+            for w in (lbl_pick, self._cam_pick, lbl_binning, self.combo_binning,
+                      lbl_exposure, self.spin_exposure, lbl_gain, self.spin_gain):
+                w.setVisible(kind == "gxipy")
+            if kind == "gxipy" and self.combo_cam.count() == 0:
+                self._search_cameras()
+        self.combo_source.currentIndexChanged.connect(show_fields)
+        show_fields()
+        self._camera_connected(False)
         return grp
 
     # ---- Illumination ----
@@ -557,6 +666,12 @@ class LSFTControlWidget(QWidget):
         self.spin_settle.setSingleStep(0.01)
         self.spin_settle.setSuffix(" s")
         form.addRow("Settle time:", self.spin_settle)
+        self.chk_transpose = QCheckBox("Capillary lies left to right in the image")
+        self.chk_transpose.setToolTip(
+            "The reconstruction expects the capillary upright in the image "
+            "(top to bottom). Tick this if it lies across; the images are then "
+            "turned while scanning.")
+        form.addRow(self.chk_transpose)
         self.chk_auto_galvo = QCheckBox("Light sheet on during the scan")
         self.chk_auto_galvo.setChecked(True)
         form.addRow(self.chk_auto_galvo)
@@ -749,12 +864,132 @@ class LSFTControlWidget(QWidget):
         self.btn_connect_esp.setEnabled(True)
         self.btn_disconnect_esp.setEnabled(False)
 
+    def _search_cameras(self):
+        """List the Daheng cameras that are plugged in."""
+        self.combo_cam.clear()
+        try:
+            found = list_daheng_cameras()
+        except Exception as e:  # noqa: BLE001 - SDK missing or broken
+            self.lbl_cam.setText(status_text("warn", "Camera driver not usable", str(e)))
+            return
+        for cam in found:
+            text = cam["model"] + ("" if cam["free"] else " - in use")
+            self.combo_cam.addItem(f"{text} ({cam['sn']})", cam["sn"])
+        if found:
+            self.lbl_cam.setText(status_text(
+                "off", "Found, not connected",
+                "" if any(c["free"] for c in found) else
+                "In use by another program: close ImSwitch or Galaxy Viewer."))
+        else:
+            self.lbl_cam.setText(status_text(
+                "off", "No Daheng camera found",
+                "Plug it into a USB 3 port, then press Search."))
+
+    def _camera_settings_changed(self, *_):
+        """Exposure and gain take effect at once, also during live view."""
+        src = self.source
+        if src is None or not hasattr(src, "set_exposure"):
+            return
+        try:
+            us = src.set_exposure(self.spin_exposure.value() * 1000)
+            db = src.set_gain(self.spin_gain.value())
+        except Exception as e:  # noqa: BLE001
+            show_info(f"Camera setting failed: {e}")
+            return
+        for spin, value in ((self.spin_exposure, us / 1000), (self.spin_gain, db)):
+            spin.blockSignals(True)  # what the camera really took
+            spin.setValue(value)
+            spin.blockSignals(False)
+
+    def _camera_connected(self, on: bool):
+        self.btn_connect_cam.setEnabled(not on)
+        self.btn_disconnect_cam.setEnabled(on)
+        self.btn_live.setEnabled(on)
+        for w in (self.combo_source, self._cam_pick, self._cam_address,
+                  self.combo_binning):
+            w.setEnabled(not on)
+
+    def _stop_live(self):
+        if self._live is not None:
+            self._live.stop()
+            self._live = None
+        self.btn_live.blockSignals(True)
+        self.btn_live.setChecked(False)
+        self.btn_live.blockSignals(False)
+        self.btn_live.setText("Live")
+
+    def _live_toggled(self, on: bool):
+        if not on:
+            self._stop_live()
+            return
+        if self.source is None or (self._worker is not None and self._worker.isRunning()):
+            self._stop_live()
+            return
+        self.btn_live.setText("Stop live")
+        self._live = LiveWorker(self.source)
+        self._live.frame.connect(self._show_live)
+        self._live.error.connect(self._live_failed)
+        self._live.start()
+
+    def _live_failed(self, msg: str):
+        self._stop_live()
+        show_info(f"Live view stopped: {msg}")
+
+    def _show_live(self, frame):
+        name = "LSFT live"
+        if self._live is None:  # a last frame after "Stop live"
+            return
+        if name in self.viewer.layers and self.viewer.layers[name].data.shape == frame.shape:
+            self.viewer.layers[name].data = frame
+        else:
+            if name in self.viewer.layers:
+                self.viewer.layers.remove(name)
+            self.viewer.dims.ndisplay = 2
+            self.viewer.add_image(frame, name=name)
+        self._live.taken()
+
+    def _close_camera(self):
+        """Stop the live view and release the camera, without touching the UI."""
+        if self._live is not None:
+            self._live.stop()
+            self._live = None
+        if self.source is not None:
+            try:
+                self.source.close()
+            except Exception:  # noqa: BLE001 - releasing must not raise
+                pass
+
+    def _disconnect_camera(self):
+        if self._worker is not None and self._worker.isRunning():
+            show_info("A scan is running - the camera stays connected.")
+            return
+        self._stop_live()
+        self._close_camera()
+        if self.controller is self.source and self.source is not None:
+            # The simulated rig was the rotation controller too.
+            self._all_lasers_off()
+            self.controller = None
+            self.lbl_esp.setText(status_text("off", "Not connected"))
+            self._set_hw_enabled(False)
+        self.source = None
+        self.lbl_cam.setText(status_text("off", "Not connected"))
+        self._camera_connected(False)
+
     def _connect_camera(self):
-        kind = self.combo_source.currentText()
+        kind = self.combo_source.currentData()
         kwargs = {}
         if kind.startswith("imswitch"):
             kwargs = dict(host=self.edit_cam_host.text().strip(),
                           port=self.spin_cam_port.value())
+        elif kind == "gxipy":
+            if self.combo_cam.count() == 0:
+                self._search_cameras()
+                if self.combo_cam.count() == 0:
+                    return
+            kwargs = dict(sn=self.combo_cam.currentData(),
+                          exposure_us=self.spin_exposure.value() * 1000,
+                          gain_db=self.spin_gain.value(),
+                          binning=self.combo_binning.currentData())
         try:
             self.source = make_frame_source(kind, **kwargs).open()
         except Exception as e:  # noqa: BLE001
@@ -762,7 +997,11 @@ class LSFTControlWidget(QWidget):
             self.lbl_cam.setText(status_text("off", "Not connected"))
             show_info(f"Camera connect failed: {e}")
             return
-        self.lbl_cam.setText(status_text("ok", "Connected", kind))
+        self._camera_connected(True)
+        detail = self.combo_source.currentText()
+        if hasattr(self.source, "describe"):
+            detail = self.source.describe()
+        self.lbl_cam.setText(status_text("ok", "Connected", detail))
 
         if kind != "simulated":
             return
@@ -960,7 +1199,9 @@ class LSFTControlWidget(QWidget):
             sheet=self.galvo,
             settle=self.spin_settle.value(),
             output=self.edit_out.text().strip() or None,
+            transpose=self.chk_transpose.isChecked(),
         )
+        self._stop_live()  # the scan needs the camera to itself
         self._reconstruct_after = self.chk_reconstruct.isChecked()
         self._acq_params = params
 
@@ -970,7 +1211,7 @@ class LSFTControlWidget(QWidget):
         self.btn_acquire.setEnabled(False)
 
         controller = self.controller
-        if (self.combo_source.currentText() == "simulated"
+        if (self.combo_source.currentData() == "simulated"
                 and self.controller is not self.source):
             controller = _RotationMirror(self.controller, self.source)
         self._worker = AcquisitionWorker(controller, self.source, params)
@@ -995,7 +1236,16 @@ class LSFTControlWidget(QWidget):
 
         self.viewer.add_image(result, name="LSFT raw stack")
 
-        if self._reconstruct_after:
+        # The volume has the image's width twice: a full-size image makes tens
+        # of gigabytes, which would take napari down with it.
+        need = 4.0 * result.shape[1] * result.shape[2] ** 2 + 8.0 * result.size
+        free = psutil.virtual_memory().available
+        if self._reconstruct_after and need > 0.8 * free:
+            show_info(
+                f"Raw stack {result.shape} acquired. Too large to reconstruct at "
+                f"full size (about {need / 1e9:.0f} GB, {free / 1e9:.0f} GB free): use "
+                "'Downsample' in the reconstruction panel, or more binning.")
+        elif self._reconstruct_after:
             show_info("Reconstructing 3D volume...")
             info = {}
             volume = reconstruct_volume(

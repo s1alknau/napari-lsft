@@ -28,6 +28,7 @@ dependencies = [
     "dask[array]",
     "qtpy",
     "magicgui",
+    "psutil",
 ]
 
 classifiers = [
@@ -48,8 +49,8 @@ classifiers = [
 control = ["UC2-REST", "requests"]
 # Live Socket.IO frame stream from ImSwitch
 stream = ["python-socketio[client]", "msgpack"]
-# Grab frames straight from a Daheng camera (also needs the Galaxy SDK)
-daheng = ["gxipy"]
+# A Daheng camera needs no extra here: its Python module (gxipy) is not on PyPI,
+# the plugin takes it from the installed Galaxy SDK.
 
 [project.urls]
 "Bug Tracker" = "https://github.com/s1alknau/napari-lsft/issues"
