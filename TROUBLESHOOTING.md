@@ -27,6 +27,7 @@ Find the symptom, try the fixes from top to bottom, and **change one thing at a 
 | ESP32 opens on another port than requested | UC2-REST found a different board first | Enter the port explicitly |
 | `… did not identify as a UC2 galvo scanner` | The two ports are swapped | Galvo port = the XIAO board (COM7) |
 | `Galvo firmware … reports DAC mapping …` | Galvo firmware does not match the plugin | Flash [`firmware/galvo`](firmware/galvo/). Do not bypass this check, it protects the scanners |
+| Web installer: `Failed to initialize` on the galvo board | The installer's flash helper runs only sometimes on this board | Use the BOOT button and try again, or flash with [esptool `--no-stub`](firmware/galvo/README.md#build-and-flash) |
 
 ## Laser and light sheet
 

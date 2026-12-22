@@ -20,8 +20,13 @@ Pins are listed in [PINOUT.md](PINOUT.md) and set in [`src/config.h`](src/config
 
 ## Build and flash
 
-1. Close napari and ImSwitch. Only one program can use the port.
-2. Flash with [PlatformIO](https://platformio.org/):
+Close napari and ImSwitch first. Only one program can use the port.
+
+**In the browser** (Chrome or Edge, nothing to install): open the [web installer](https://s1alknau.github.io/Nematostella-time-series/installer.html), choose *ESP32 NodeMCU — lasers & capillary rotation* and click **Connect & Install**.
+
+The installer also offers *UC2 galvo board — light sheet sweep*. Switch ±24 V off before you flash it. On this rig's board this method works only sometimes. If it stops at "Failed to initialize", use the [esptool command](galvo/README.md#build-and-flash).
+
+**With [PlatformIO](https://platformio.org/):**
 
 ```bash
 cd firmware
