@@ -6,7 +6,7 @@ import pytest
 from napari_lsft._reconstruction import (FusionSettings, Optics, estimate_rotation_axis,
                                          gpu_name, normalize_intensity,
                                          reconstruct_volume)
-from napari_lsft._simulate import SimulatedRig, make_phantom
+from napari_lsft._devices.simulate import SimulatedRig, make_phantom
 
 SHAPE = dict(n_x=16, size=48)
 

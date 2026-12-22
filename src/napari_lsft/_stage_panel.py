@@ -1,4 +1,4 @@
-"""Controls for the motorised XY stage and Z focus (see :mod:`._stage`)."""
+"""Controls for the motorised XY stage and Z focus (see :mod:`._devices.stage`)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from ._stage import (AXES, MicroManagerStage, SimulatedStage, Stage,
+from ._devices.stage import (AXES, MicroManagerStage, SimulatedStage, Stage,
                      StageStopped, UC2Stage, autofocus)
 from ._style import button, label, set_role, status_text
 

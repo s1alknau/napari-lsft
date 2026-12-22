@@ -21,7 +21,7 @@ ImSwitch managers   ──┘
 ```
 
 Nothing on the Python side has to be adapted: `ESP32Controller` in
-[`_hardware.py`](../src/napari_lsft/_hardware.py), ImSwitch's
+[`_devices/lsft_board.py`](../src/napari_lsft/_devices/lsft_board.py), ImSwitch's
 `ESP32LEDLaserManager` / `ESP32StageManager` / `ESP32RotatorManager` and
 [`acquire_lsft.py`](../acquisition/acquire_lsft.py) all issue exactly the
 commands implemented here.
@@ -143,7 +143,7 @@ The datasheet ratio is rounded. Over a 180° scan the 0.5 % difference is about
 
 1. Set the host to 4096 as a starting value:
    - napari plugin: the constant `STEPS_PER_TURN` in
-     [`_hardware.py`](../src/napari_lsft/_hardware.py). It is deliberately not
+     [`_devices/lsft_board.py`](../src/napari_lsft/_devices/lsft_board.py). It is deliberately not
      a GUI field — it is a property of the gearbox, not something to dial in
      per scan, and the acquisition plans in whole motor steps from it.
    - `acquire_lsft.py`: `--units-per-rev 4096`.

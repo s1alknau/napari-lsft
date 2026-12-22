@@ -320,7 +320,7 @@ class UC2Stage(Stage):
         if not self.axes:
             raise StageError("Enter the travel per step (µm/step) of the motors first.")
         if self._own:
-            from ._hardware import ESP32Controller, ESP32NotAvailable
+            from .lsft_board import ESP32Controller, ESP32NotAvailable
             try:
                 self._controller = ESP32Controller(serialport=self._port).connect()
             except ESP32NotAvailable as e:
@@ -393,7 +393,7 @@ class UC2Stage(Stage):
 
 class SimulatedStage(Stage):
     """Moves at a finite speed. Attached to a
-    :class:`~napari_lsft._simulate.SimulatedRig` it shifts and defocuses its
+    :class:`~napari_lsft._devices.simulate.SimulatedRig` it shifts and defocuses its
     images; they are sharp at ``Z = focus_um``."""
 
     focus_um = 30.0

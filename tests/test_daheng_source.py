@@ -124,7 +124,7 @@ def install_fake(cameras):
 
 
 def test_daheng_source():
-    from napari_lsft._camera import list_daheng_cameras, make_frame_source
+    from napari_lsft._devices.camera import list_daheng_cameras, make_frame_source
     saved = sys.modules.pop("gxipy", None)
     try:
         cam = FakeCamera()
@@ -191,7 +191,7 @@ def test_daheng_source():
 
 
 def test_whole_sweeps():
-    from napari_lsft._galvo import whole_sweeps
+    from napari_lsft._devices.galvo import whole_sweeps
     assert whole_sweeps(0.050, 200) == 0.050
     assert whole_sweeps(0.0123, 200) == 0.010
     assert whole_sweeps(0.0001, 200) == 0.005  # at least one sweep

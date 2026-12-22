@@ -46,7 +46,7 @@ except ImportError:
     sys.exit("pyserial is required:  pip install pyserial")
 
 DAC_MAX = 4095
-# Mirror of napari_lsft/_galvo.py and the firmware's galvoSafeCode(). This
+# Mirror of napari_lsft/_devices/galvo.py and the firmware's galvoSafeCode(). This
 # script needs only pyserial, so the constants are repeated here.
 DAC_ZERO_CODE = 2034      # 0 V -- rest, the only safe park
 DAC_FULL_CODE = 786       # +5 V -- the driver's full rated input

@@ -45,4 +45,4 @@ Line based, 115200 baud, or use [`../tools/galvo_test.py`](../tools/galvo_test.p
 
 Codes are clamped to 1024..3071, the +/-5 V the generic 20 Kpps scanner
 accepts. The board spans +/-10 V; the rest only presses the mirror against its
-end stop. Same limit as `SCANNER_INPUT_V` in `napari_lsft/_galvo.py`.
+end stop. Same limit as `SCANNER_INPUT_V` in `napari_lsft/_devices/galvo.py`.

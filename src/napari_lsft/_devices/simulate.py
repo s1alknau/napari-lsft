@@ -2,13 +2,13 @@
 Hardware-free LSFT rig for testing the acquisition and reconstruction path.
 
 :class:`SimulatedRig` stands in for *both* halves of an acquisition: it
-implements the :class:`~napari_lsft._hardware.ESP32Controller` methods used by
+implements the :class:`~napari_lsft._devices.lsft_board.ESP32Controller` methods used by
 :func:`~napari_lsft._acquire.acquire_stack` and the
-:class:`~napari_lsft._camera.FrameSource` interface. It needs no camera, no
+:class:`~napari_lsft._devices.camera.FrameSource` interface. It needs no camera, no
 ESP32 and no running ImSwitch::
 
     from napari_lsft._acquire import acquire_stack
-    from napari_lsft._simulate import SimulatedRig
+    from napari_lsft._devices.simulate import SimulatedRig
 
     rig = SimulatedRig()
     stack = acquire_stack(rig, rig, n_angles=90, auto_galvo=False)
@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ._camera import FrameSource
+from .camera import FrameSource
 
 
 def make_phantom(n_x: int = 48, size: int = 96, seed: int = 0) -> np.ndarray:

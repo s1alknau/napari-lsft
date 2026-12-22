@@ -472,9 +472,9 @@ class ImSwitchStreamSource(FrameSource):
 
 def _simulated_source(scene=False, **kwargs):
     if scene:  # a larger world to drive around in with the simulated stage
-        from ._scene import SceneRig
+        from .scene import SceneRig
         return SceneRig(**kwargs)
-    from ._simulate import SimulatedRig  # local: pulls in scipy
+    from .simulate import SimulatedRig  # local: pulls in scipy
     return SimulatedRig(**kwargs)
 
 
@@ -492,8 +492,8 @@ def make_frame_source(kind: str = "imswitch-http", **kwargs) -> FrameSource:
     kind : "imswitch-http" (default) | "imswitch-stream" | "gxipy" | "simulated"
 
     "simulated" needs no hardware at all and doubles as the rotation
-    controller; see :class:`napari_lsft._simulate.SimulatedRig` and, with
-    ``scene=True``, :class:`napari_lsft._scene.SceneRig`.
+    controller; see :class:`napari_lsft._devices.simulate.SimulatedRig` and, with
+    ``scene=True``, :class:`napari_lsft._devices.scene.SceneRig`.
     """
     try:
         cls = _SOURCES[kind]

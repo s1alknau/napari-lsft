@@ -2,7 +2,7 @@
 A test scene to drive around in: :class:`SceneRig` is a simulated camera that
 looks at a 5 x 5 mm world through a 0.96 mm field of view.
 
-The position of a :class:`~napari_lsft._stage.SimulatedStage` is the point of
+The position of a :class:`~napari_lsft._devices.stage.SimulatedStage` is the point of
 the scene in the image centre: X + looks further right, Y + further up. Every
 object is sharp at its own height Z, so each needs focusing.
 
@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ._simulate import SimulatedRig
+from .simulate import SimulatedRig
 
 PX_UM = 4.0        # one camera pixel in the scene
 FIELD_PX = 240     # square image

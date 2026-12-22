@@ -8,9 +8,9 @@ Runnable with pytest or directly:  python test_scene.py
 import numpy as np
 
 from napari_lsft._acquire import acquire_stack
-from napari_lsft._camera import make_frame_source
-from napari_lsft._scene import FIELD_PX, PX_UM
-from napari_lsft._stage import SimulatedStage, autofocus
+from napari_lsft._devices.camera import make_frame_source
+from napari_lsft._devices.scene import FIELD_PX, PX_UM
+from napari_lsft._devices.stage import SimulatedStage, autofocus
 
 
 def rig_on_stage():
@@ -70,7 +70,7 @@ def test_scan_reconstructs():
 def test_wobble_is_not_shape():
     """Samples beside the axis or bent must not be taken for a wobble."""
     from napari_lsft._reconstruction import estimate_wobble
-    from napari_lsft._simulate import SimulatedRig
+    from napari_lsft._devices.simulate import SimulatedRig
     rig, st = rig_on_stage()
     for name in ("Polyp", "Larva"):
         st.move_to(**rig.landmarks[name], Z=30)

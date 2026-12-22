@@ -1,7 +1,7 @@
 // LSFT firmware -- light-sheet fluorescence tomograph, ESP32-WROOM-32.
 //
 // Speaks the UC2-REST serial protocol, so it is driven unchanged by
-// napari_lsft._hardware.ESP32Controller, by ImSwitch's ESP32 managers, and by
+// napari_lsft._devices.lsft_board.ESP32Controller, by ImSwitch's ESP32 managers, and by
 // acquisition/acquire_lsft.py. See ../README.md for the wiring and protocol.
 
 #include <Arduino.h>

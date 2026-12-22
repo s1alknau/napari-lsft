@@ -11,7 +11,7 @@ import types
 
 import numpy as np
 
-from napari_lsft._stage import (MicroManagerStage, SimulatedStage, StageError,
+from napari_lsft._devices.stage import (MicroManagerStage, SimulatedStage, StageError,
                                 StageStopped, UC2Stage, autofocus)
 
 
@@ -212,7 +212,7 @@ def test_uc2():
 
 
 def test_controller_move_xyz():
-    from napari_lsft._hardware import ESP32Controller
+    from napari_lsft._devices.lsft_board import ESP32Controller
     c = ESP32Controller()
     c._client = fake_board().client
     c.move_xyz(x=100, blocking=False)
@@ -221,7 +221,7 @@ def test_controller_move_xyz():
 
 
 def test_autofocus():
-    from napari_lsft._simulate import SimulatedRig
+    from napari_lsft._devices.simulate import SimulatedRig
     rig = SimulatedRig()
     rig.laser_on(255)
     st = SimulatedStage(speed_um_s=5000).connect()

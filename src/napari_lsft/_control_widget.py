@@ -38,8 +38,8 @@ from qtpy.QtWidgets import (
 )
 
 from ._acquire import acquire_stack
-from ._camera import list_daheng_cameras, make_frame_source
-from ._galvo import (DAC_CODE_MAX, DAC_CODE_MIN, DAC_FULL_CODE,
+from ._devices.camera import list_daheng_cameras, make_frame_source
+from ._devices.galvo import (DAC_CODE_MAX, DAC_CODE_MIN, DAC_FULL_CODE,
                      DAC_NEG_FULL_CODE, DAC_V_PER_CODE, DAC_ZERO_CODE,
                      GALVO_MAX_JUMP_CODES, GALVO_MAX_SLEW_CODES_PER_MS,
                      OPTICS_CLEAR_DEG_MECH, SHEET_MM_PER_DEG_MECH,
@@ -47,7 +47,7 @@ from ._galvo import (DAC_CODE_MAX, DAC_CODE_MIN, DAC_FULL_CODE,
                      SHEET_SHAPES, length_to_width, mm_to_code,
                      sheet_geometry, sheet_max_hz, sheet_uniform_fraction,
                      whole_sweeps)
-from ._hardware import ESP32Controller, ESP32NotAvailable
+from ._devices.lsft_board import ESP32Controller, ESP32NotAvailable
 from ._reconstruction import display_limits, reconstruct_volume
 from ._stage_panel import StagePanel
 from ._style import (Collapsible, build_panel, button, finish_panel, form_widget,
@@ -465,7 +465,7 @@ class LSFTControlWidget(QWidget):
         connection, not the ESP32 one. Everything a user sets is in mm; the
         DAC codes behind it live in the collapsed "Advanced" part. The mm come
         from the driver's nominal scaling and the Stand 6 raytrace
-        (``sheet_geometry()`` in _galvo.py) -- good for orientation, not a
+        (``sheet_geometry()`` in _devices/galvo.py) -- good for orientation, not a
         calibration.
         """
         self.grp_sheet = QGroupBox("Light sheet (galvo)")

@@ -62,7 +62,7 @@ static const char *TAG = "Renderer";
 
 // ---------------------------------------------------------------------------
 // Galvo safety limits -- the one place the firmware knows what the scanner
-// may receive. Mirror of napari_lsft/_galvo.py; re-measure both if the board
+// may receive. Mirror of napari_lsft/_devices/galvo.py; re-measure both if the board
 // is swapped (tools/galvo/galvoctl.py fit).
 //
 // The output stage (upstream KICAD/, LM324) is a difference amplifier of
@@ -117,7 +117,7 @@ static inline int galvoSafeCode(int code)
 // for a 40 Kpps scanner (small-step response <= 0.5 ms); the datasheet gives
 // no large-signal bandwidth. Raise only against a temperature run
 // (drivers: 1 A mean; galvos: 45 degC).
-// Mirror of napari_lsft/_galvo.py (GALVO_MAX_JUMP_CODES, ...).
+// Mirror of napari_lsft/_devices/galvo.py (GALVO_MAX_JUMP_CODES, ...).
 // ---------------------------------------------------------------------------
 #define GALVO_MAX_JUMP_CODES 32          // ~0.13 V
 #define GALVO_MAX_SLEW_CODES_PER_MS 250  // ~1 V/ms
@@ -139,7 +139,7 @@ static inline int galvoSafeCode(int code)
 // so the slew limit caps the frequency at
 //   f_max = GALVO_MAX_SLEW_CODES_PER_MS * 1000 / (V * WIDTH / 2)
 // and /sheet_act lowers a faster request to f_max rather than let sendCodes()
-// distort the waveform. Mirror of napari_lsft/_galvo.py (sheet_peak_slope).
+// distort the waveform. Mirror of napari_lsft/_devices/galvo.py (sheet_peak_slope).
 // ---------------------------------------------------------------------------
 static inline float sheetPeakSlope(float round)
 {

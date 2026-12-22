@@ -446,7 +446,7 @@ void handleJSON(const String &jsonString) {
     Serial.print(",\"ENABLE_TRIG_PIXEL\":");
     Serial.print(ENABLE_TRIG_PIXEL ? "true" : "false");
     // The code mapping this firmware uses -- clients check it before sending
-    // any position (napari_lsft._galvo.GalvoScanner.connect).
+    // any position (napari_lsft._devices.galvo.GalvoScanner.connect).
     Serial.print(",\"SHEET\":");
     Serial.print(SHEET ? "true" : "false");
     Serial.print(",\"SHEET_AXIS\":\"");

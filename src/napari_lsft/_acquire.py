@@ -2,8 +2,8 @@
 LSFT acquisition orchestration for the "control in the plugin" architecture.
 
 The plugin drives the ESP32 itself (laser / LED / galvo / rotation, via
-:class:`napari_lsft._hardware.ESP32Controller`) and pulls camera frames from a
-swappable :class:`napari_lsft._camera.FrameSource` (ImSwitch over HTTP, a
+:class:`napari_lsft._devices.lsft_board.ESP32Controller`) and pulls camera frames from a
+swappable :class:`napari_lsft._devices.camera.FrameSource` (ImSwitch over HTTP, a
 Socket.IO stream, or a Daheng camera directly).
 
 Sequence (step-and-shoot, one sharp frame per rotation angle):
@@ -71,7 +71,7 @@ def acquire_stack(
     sheet : object, optional
         Device that forms the light sheet, exposing ``light_sheet_on`` and
         ``light_sheet_off``. Defaults to ``controller``; pass a
-        :class:`~napari_lsft._galvo.GalvoScanner` when the sweep lives on the
+        :class:`~napari_lsft._devices.galvo.GalvoScanner` when the sweep lives on the
         separate UC2 galvo board rather than on the ESP32's own DAC.
     auto_galvo : bool
         Activate the galvo light sheet before rotating and stop it after.
