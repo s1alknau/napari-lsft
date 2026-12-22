@@ -1,0 +1,98 @@
+"""Reconstruction of simulated scans with a known answer."""
+
+import numpy as np
+import pytest
+
+from napari_lsft._reconstruction import (estimate_rotation_axis, gpu_name,
+                                         normalize_intensity, reconstruct_volume)
+from napari_lsft._simulate import SimulatedRig, make_phantom
+
+SHAPE = dict(n_x=16, size=48)
+
+
+def scan(n=90, stop=360, **kwargs):
+    rig = SimulatedRig(noise=0.005, **SHAPE, **kwargs)
+    rig.laser_on(255)
+    frames = []
+    for _ in range(n):
+        frames.append(rig.get_frame().astype(np.float32))
+        rig.rotate(stop / n)
+    return np.stack(frames)
+
+
+def match(volume, truth=make_phantom(**SHAPE)):
+    return np.corrcoef(volume.ravel(), truth.ravel())[0, 1]
+
+
+def test_direct():
+    data = scan()
+    before = data.copy()
+    info = {}
+    vol = reconstruct_volume(data, 0, 360, info=info)
+    assert vol.shape == (16, 48, 48) and vol.min() == 0 and vol.max() == 1
+    assert match(vol) > 0.97 and match(vol) > match(vol[:, :, ::-1]) + 0.1
+    assert info["method"] == "polar" and abs(info["axis_offset_px"] + 0.5) < 0.2
+    assert np.array_equal(data, before)  # the raw stack is not touched
+    # The other way round comes out mirrored.
+    assert match(reconstruct_volume(data[::-1].copy(), 0, 360)) < match(vol) - 0.1
+
+
+def test_axis_offset_tilt_and_wobble():
+    data = scan(180, axis_offset=3.0, axis_tilt=0.1, wobble=1.5)
+    ax = estimate_rotation_axis(data, 0, 360)
+    assert abs(ax["offset"] - 2.5) < 0.4 and abs(ax["tilt"] - 0.1) < 0.03, ax
+    info = {}
+    plain = reconstruct_volume(data, 0, 360)
+    fixed = reconstruct_volume(data, 0, 360, correct_wobble=True, info=info)
+    assert match(fixed) > match(plain) + 0.005 and "wobble rms" in info["wobble"]
+
+
+def test_normalize():
+    data = scan()
+    gain = 1 + 0.4 * np.sin(np.arange(90) / 7.0)
+    even, _ = normalize_intensity(data * gain[:, None, None].astype(np.float32), -0.5, 0.0)
+    ratio = even.sum(axis=(1, 2)) / data.sum(axis=(1, 2))
+    assert ratio.std() / ratio.mean() < 0.3 * gain.std() / gain.mean()
+
+
+def test_output_options():
+    data = scan()
+    assert reconstruct_volume(data, 0, 360, output_size=30).shape == (16, 30, 30)
+    assert reconstruct_volume(data, 0, 360, downsample=0.5).shape == (8, 24, 24)
+    soft = reconstruct_volume(data, 0, 360, pre_filter_sigma=1, post_filter_sigma=1)
+    assert match(soft) > 0.8
+
+
+def test_refuses_wrong_input():
+    with pytest.raises(ValueError, match="3D stack"):
+        reconstruct_volume(np.zeros((5, 5)))
+    with pytest.raises(ValueError, match="at least 2"):
+        reconstruct_volume(np.zeros((1, 5, 5)))
+
+
+def test_progress_runs_from_start_to_end():
+    seen = []
+    reconstruct_volume(scan(), 0, 360, correct_wobble=True,
+                       progress_callback=lambda i, n, text: seen.append((i, n, text)))
+    values = [s[0] for s in seen]
+    assert values == sorted(values) and seen[-1] == (1000, 1000, "Done")
+    assert any("rotation axis" in s[2] for s in seen)
+
+
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_fusion_sharpens(device):
+    """With a thick sheet the fusion must beat the direct method."""
+    if device == "gpu" and gpu_name() is None:
+        pytest.skip("no usable GPU")
+    data = scan(60, sheet_sigma=3.0)
+    settings = fusion_settings(device)
+    info = {}
+    direct = reconstruct_volume(data, 0, 360)
+    fused = reconstruct_volume(data, 0, 360, info=info, **settings)
+    assert info["device"].lower().startswith(device)
+    assert 1 - match(fused) < 0.5 * (1 - match(direct)), (match(fused), match(direct))
+
+
+def fusion_settings(device):
+    return dict(method="fusion", sheet_fwhm_px=7.0, fusion_iterations=5,
+                fusion_subsets=4, use_gpu=device)
