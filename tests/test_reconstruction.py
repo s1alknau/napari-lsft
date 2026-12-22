@@ -59,6 +59,8 @@ def test_output_options():
     data = scan()
     assert reconstruct_volume(data, 0, 360, output_size=30).shape == (16, 30, 30)
     assert reconstruct_volume(data, 0, 360, downsample=0.5).shape == (8, 24, 24)
+    # 16 * 0.6 = 9.6 rows: once a crash, the size was rounded in two ways.
+    assert reconstruct_volume(data, 0, 360, downsample=0.6).shape == (10, 29, 29)
     soft = reconstruct_volume(data, 0, 360, pre_filter_sigma=1, post_filter_sigma=1)
     assert match(soft) > 0.8
 

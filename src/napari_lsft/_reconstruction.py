@@ -1542,15 +1542,10 @@ def reconstruct_volume(
     # Downsample if requested
     if downsample < 1.0:
         from skimage.transform import rescale
-        data_ds = np.zeros(
-            (n_angles, int(n_x * downsample), int(n_y * downsample)),
-            dtype=np.float32,
-        )
-        for i in range(n_angles):
-            data_ds[i] = rescale(
-                data[i], downsample, anti_aliasing=True, preserve_range=True
-            )
-        data = data_ds
+        data = np.stack([
+            rescale(frame, downsample, anti_aliasing=True, preserve_range=True)
+            for frame in data
+        ]).astype(np.float32)
         n_angles, n_x, n_y = data.shape
         center_offset *= downsample
     else:
