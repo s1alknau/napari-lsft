@@ -15,6 +15,7 @@
 #include "hal/gpio_types.h"
 #include "esp_rom_sys.h" // For ets_delay_us()
 #include "esp_timer.h"   // esp_timer_get_time() for the speed limit
+#include <math.h>        // cosf, fmodf for the sheet waveform
 
 static const char *TAG = "SPIRenderer";
 
@@ -120,7 +121,7 @@ void trigger_camera(int tPixelDwelltime, int triggerPin = PIN_NUM_TRIG_PIXEL)
 
 ////////////////////////////////////////////////////////////////
 // The only two functions that write the DAC. See the speed limits in
-// SPIRenderer.h: sendCodes() clamps to 0..5 V and ramps any move that is too
+// SPIRenderer.h: sendCodes() clamps to +/-5 V and ramps any move that is too
 // big or too fast; latchCodes() is the raw SPI write underneath it.
 ////////////////////////////////////////////////////////////////
 void SPIRenderer::latchCodes(int x, int y)
@@ -128,13 +129,13 @@ void SPIRenderer::latchCodes(int x, int y)
   spi_transaction_t t1 = {};
   t1.length = 16;
   t1.flags = SPI_TRANS_USE_TXDATA;
-  t1.tx_data[0] = (0b00110000 | ((x >> 8) & 0x0F));
+  t1.tx_data[0] = (uint8_t)((GALVO_DAC_CMD_A << 4) | ((x >> 8) & 0x0F));
   t1.tx_data[1] = (x & 0xFF);
 
   spi_transaction_t t2 = {};
   t2.length = 16;
   t2.flags = SPI_TRANS_USE_TXDATA;
-  t2.tx_data[0] = (0b10110000 | ((y >> 8) & 0x0F));
+  t2.tx_data[0] = (uint8_t)((GALVO_DAC_CMD_B << 4) | ((y >> 8) & 0x0F));
   t2.tx_data[1] = (y & 0xFF);
 
   GPIO.out_w1tc = (1U << PIN_NUM_LDAC);  // hold LDAC low
@@ -186,6 +187,64 @@ void SPIRenderer::sendCodes(int x, int y)
 
     latchCodes(nx, ny);
   } while (lastX != x || lastY != y);
+}
+
+////////////////////////////////////////////////////////////////
+// Light-sheet waveform (see SPIRenderer.h): position in -1..+1 at phase p
+// (0..1) for a rounding r (0 = triangle, 1 = sine).
+////////////////////////////////////////////////////////////////
+static float sheetWave(float p, float r)
+{
+  const float PI_F = 3.14159265f;
+  if (r < 0.0f) r = 0.0f;
+  if (r > 1.0f) r = 1.0f;
+  // Second half of the period runs the first half backwards.
+  float s = (p < 0.5f) ? p : 1.0f - p;      // 0..0.5, -1 -> +1
+  float tr = 0.5f * r;                       // duration of one turn
+  float a = 0.5f * tr;                       // half a turn
+  float v = sheetPeakSlope(r);
+  if (tr <= 1e-6f)
+    return -1.0f + v * s;                    // plain triangle
+  float bend = v * tr / PI_F;                // distance covered in half a turn
+  if (s < a)
+    return -1.0f + bend * (1.0f - cosf(PI_F * s / tr));
+  if (s > 0.5f - a)
+    return 1.0f - bend * (1.0f - cosf(PI_F * (0.5f - s) / tr));
+  return -1.0f + bend + v * (s - a);
+}
+
+void SPIRenderer::setSheet(int axis, int centre, int width, float hz, float round, int other)
+{
+  sheetAxis = axis ? 1 : 0;
+  sheetCentre = centre;
+  sheetWidth = width < 0 ? 0 : width;
+  sheetRound = round;
+  float fmax = sheetMaxHz(sheetWidth, round);
+  sheetHz = (hz > fmax) ? fmax : (hz < 0.0f ? 0.0f : hz);
+  sheetOther = other;
+  sheetT0 = esp_timer_get_time();
+  sheetPhase = 0.25f;  // start at the centre of the rising slope
+}
+
+void SPIRenderer::sweepFor(uint32_t budgetUs)
+{
+  const int64_t start = esp_timer_get_time();
+  const float half = 0.5f * sheetWidth;
+  do
+  {
+    // Phase advances with the clock, so the frequency does not depend on how
+    // long a point takes; a pause (serial, a slew delay) is caught up, not
+    // stretched -- and the catch-up itself goes through sendCodes()' limits.
+    int64_t now = esp_timer_get_time();
+    sheetPhase += (float)(now - sheetT0) * 1e-6f * sheetHz;
+    sheetT0 = now;
+    sheetPhase -= floorf(sheetPhase);
+    int code = sheetCentre + (int)lroundf(half * sheetWave(sheetPhase, sheetRound));
+    if (sheetAxis)
+      sendCodes(sheetOther, code);
+    else
+      sendCodes(code, sheetOther);
+  } while (esp_timer_get_time() - start < (int64_t)budgetUs);
 }
 
 ////////////////////////////////////////////////////////////////
@@ -763,7 +822,7 @@ void SPIRenderer::start()
 ////////////////////////////////////////////////////////////////
 void SPIRenderer::setSinglePosition(int xpos, int ypos)
 {
-  // Clamp to what the scanner may receive (0..5 V), so the log shows the
+  // Clamp to what the scanner may receive (+/-5 V), so the log shows the
   // value actually written.
   xpos = galvoSafeCode(xpos);
   ypos = galvoSafeCode(ypos);

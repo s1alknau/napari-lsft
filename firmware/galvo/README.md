@@ -93,10 +93,13 @@ what actually matters on this rig, in
 [`acquisition/galvo_scanner.md`](../../acquisition/galvo_scanner.md): the board
 reboots when the port is opened, serial is serviced once per frame so long
 commands are silently dropped, **Y is the
-fast axis**, and the output is **unipolar** — 8.1 V falling to 0 V as the code
-rises, not ±10 V. Scan ranges survive a reboot in NVS; `SINGLE` and the
-single-point positions deliberately do not, and every DAC word is clamped to
-0…+5 V by `galvoSafeCode()`.
+fast axis**, and the DAC runs at **gain 2x**, which makes the output bipolar —
++5 V at code 786, 0 V at 2034, −5 V at 3282, falling as the code rises
+(measured 2026-12-17; until then it ran at gain 1x and was unipolar, see
+`../PINOUT.md`, "Bipolar output"). Scan ranges survive a reboot in NVS;
+`SINGLE` and the single-point positions deliberately do not, `/galvo_act`
+refuses positions outside ±5 V, and every DAC word is clamped to ±5 V by
+`galvoSafeCode()` and speed-limited by `sendCodes()`.
 
 `python tools/galvo_selftest.py --port COM7` in [`../tools/`](../tools/) walks
 the chain from the outside in.
