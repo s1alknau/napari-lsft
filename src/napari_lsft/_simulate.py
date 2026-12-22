@@ -226,7 +226,9 @@ class SimulatedRig(FrameSource):
         if self.stage is not None:  # 10 um per pixel, 1 px blur per 10 um
             from scipy.ndimage import gaussian_filter
             at = self.stage.position()
-            frame = shift(frame, (at["X"] / 10.0, at["Y"] / 10.0), order=1,
+            # The stage position is the point in the image centre: X + looks
+            # further right, Y + further up (as in the test scene).
+            frame = shift(frame, (at["Y"] / 10.0, -at["X"] / 10.0), order=1,
                           mode="constant")
             frame = gaussian_filter(
                 frame, abs(at["Z"] - self.stage.focus_um) / 10.0, mode="constant")
@@ -234,6 +236,16 @@ class SimulatedRig(FrameSource):
         if self._haze > 0:
             from scipy.ndimage import gaussian_filter
             frame = frame + self._haze * gaussian_filter(frame, self._haze_sigma, mode="constant")
+        return self._digitise(frame)
+
+    @property
+    def display_range(self):
+        """Fixed contrast for the live view: darkness stays dark."""
+        top = np.iinfo(self._dtype).max * 0.9 if self._dtype.kind in "ui" else self._ref
+        return (0.0, float(top))
+
+    def _digitise(self, frame) -> np.ndarray:
+        """Laser power, camera offset, noise and the camera's number format."""
         # Illumination: no laser, no signal. Keeps the control path honest.
         frame = frame * (self._laser / 255.0)
         if self._offset > 0:

@@ -70,6 +70,7 @@ class StagePanel(QWidget):
         #: The autofocus is taking images; live view has to wait.
         self.busy_with_camera = False
         self._saved = {}
+        self._landmarks = {}  # those of them that belong to the test scene
         set_role(self, "plain")
         self._build()
         self._load()
@@ -345,18 +346,30 @@ class StagePanel(QWidget):
             QApplication.restoreOverrideCursor()
         self.stage = stage
         self._store()
-        simulated = isinstance(stage, SimulatedStage)
-        self.lbl_state.setText(status_text("warn" if simulated else "ok",
-                                           "Simulated" if simulated else "Connected",
-                                           stage.describe()))
+        self.lbl_state.setText(status_text("ok", "Connected", stage.describe()))
         self.couple_simulation()
         self._refresh(pos)
 
     def couple_simulation(self):
         """Let a simulated stage act on the images of a simulated camera."""
-        if hasattr(self.host.source, "wobble_at"):  # a SimulatedRig
-            self.host.source.stage = (
-                self.stage if isinstance(self.stage, SimulatedStage) else None)
+        source = self.host.source
+        simulated = isinstance(self.stage, SimulatedStage)
+        if hasattr(source, "wobble_at"):  # a SimulatedRig
+            source.stage = self.stage if simulated else None
+        # The objects of the test scene are offered as positions.
+        for name, pos in self._landmarks.items():
+            if self._saved.get(name) is pos:
+                del self._saved[name]
+                self.combo_saved.removeItem(self.combo_saved.findText(name))
+        self._landmarks = getattr(source, "landmarks", {}) if simulated else {}
+        for name, pos in self._landmarks.items():
+            if name not in self._saved:
+                self._saved[name] = pos
+                self.combo_saved.addItem(name)
+        if simulated:
+            self.lbl_state.setText(status_text(
+                "warn", "Simulated", "objects of the test scene are listed under "
+                "Positions" if self._landmarks else self.stage.describe()))
 
     def uses_board(self, controller) -> bool:
         return (isinstance(self.stage, UC2Stage) and not self.stage._own

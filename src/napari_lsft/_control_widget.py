@@ -305,6 +305,16 @@ class LSFTControlWidget(QWidget):
         lbl_address = QLabel("ImSwitch at:")
         form.addRow(lbl_address, self._cam_address)
 
+        self.combo_scene = QComboBox()
+        self.combo_scene.addItem("Test scene to drive around in", True)
+        self.combo_scene.addItem("Small phantom (fast scan)", False)
+        self.combo_scene.setToolTip(
+            "What the simulated camera sees. Test scene: 5 x 5 mm with a "
+            "capillary and targets; move with the simulated drive under "
+            "Stage and focus. Set before connecting.")
+        lbl_scene = QLabel("Sample:")
+        form.addRow(lbl_scene, self.combo_scene)
+
         # Daheng: which one, and its settings.
         self.combo_cam = QComboBox()
         self.combo_cam.setToolTip("Daheng cameras found on this computer.")
@@ -382,6 +392,8 @@ class LSFTControlWidget(QWidget):
             kind = self.combo_source.currentData()
             for w in (lbl_address, self._cam_address):
                 w.setVisible(kind.startswith("imswitch"))
+            for w in (lbl_scene, self.combo_scene):
+                w.setVisible(kind == "simulated")
             for w in (lbl_pick, self._cam_pick, lbl_binning, self.combo_binning,
                       lbl_exposure, self.spin_exposure, lbl_gain, self.spin_gain,
                       lbl_trigger, self.combo_trigger):
@@ -966,7 +978,8 @@ class LSFTControlWidget(QWidget):
             if name in self.viewer.layers:
                 self.viewer.layers.remove(name)
             self.viewer.dims.ndisplay = 2
-            self.viewer.add_image(frame, name=name)
+            limits = getattr(self.source, "display_range", None)
+            self.viewer.add_image(frame, name=name, contrast_limits=limits)
         self._live.taken()
 
     def _close_camera(self):
@@ -1014,6 +1027,8 @@ class LSFTControlWidget(QWidget):
                           exposure_us=self.spin_exposure.value() * 1000,
                           gain_db=self.spin_gain.value(),
                           binning=self.combo_binning.currentData())
+        elif kind == "simulated":
+            kwargs = dict(scene=self.combo_scene.currentData())
         try:
             self.source = make_frame_source(kind, **kwargs).open()
         except Exception as e:  # noqa: BLE001

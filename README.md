@@ -147,3 +147,18 @@ only, not yet on a real stage.
 - The stage is locked during a scan.
 - **Find focus** needs camera and light. It moves the objective, not the light
   sheet: aim the sheet at the capillary first.
+
+### Test scene
+
+Try stage, focus and scan without hardware: choose **Simulated** as camera
+source (Sample: *Test scene*) and as drive, connect both, switch a laser line
+on and press **Live**. The scene is 5 x 5 mm, the image shows 0.96 mm of it.
+
+![Map of the test scene](docs/test_scene.png)
+
+- The position readout is the point in the image centre: X + looks further
+  right, Y + further up. The crosses carry their coordinates.
+- **Positions** lists the objects; **Go to** drives there. Each is sharp at its
+  own Z between -20 and 60 µm, so use **Find focus**.
+- The capillary turns with the rotation axis. **Go to** *Polyp*, find the focus
+  and start a scan to get a volume of it. The targets beside it do not turn.

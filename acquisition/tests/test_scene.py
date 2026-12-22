@@ -1,0 +1,73 @@
+"""
+The simulated test scene: where things are, how they focus, and that a scan
+of the capillary reconstructs into the sample that is in it.
+
+Runnable with pytest or directly:  python test_scene.py
+"""
+
+import numpy as np
+
+from napari_lsft._acquire import acquire_stack
+from napari_lsft._camera import make_frame_source
+from napari_lsft._scene import FIELD_PX, PX_UM
+from napari_lsft._stage import SimulatedStage, autofocus
+
+
+def rig_on_stage():
+    rig = make_frame_source("simulated", scene=True, noise=0.0)
+    rig.laser_on(255)
+    rig.stage = SimulatedStage(speed_um_s=1e6).connect()
+    return rig, rig.stage
+
+
+def test_moves_and_landmarks():
+    rig, st = rig_on_stage()
+    for name, pos in rig.landmarks.items():  # all within the default limits
+        st.move_to(**pos, Z=30)
+        assert rig.get_frame().max() > 10000, name
+    # X + looks further right, Y + further up: the scene moves the other way.
+    st.move_to(X=-1400, Y=1400, Z=10)
+    a = rig.get_frame().astype(float)
+    st.move_to(X=-1400 + 10 * PX_UM, Y=1400 + 5 * PX_UM)
+    b = rig.get_frame().astype(float)
+    assert np.abs(b[5:, :-10] - a[:-5, 10:]).max() < 5
+    # Nothing outside the scene, and no light without the laser.
+    assert rig.render(9000, 9000).max() == 0
+    rig.laser_off()
+    assert rig.get_frame().max() == 0
+
+
+def test_every_object_has_its_focus():
+    rig, st = rig_on_stage()
+    for name, z in (("Grid 100 µm", 10), ("Star target", 40), ("Polyp", 30),
+                    ("Line widths", 0)):
+        st.move_to(**rig.landmarks[name], Z=20)
+        best, _, _ = autofocus(st, rig.get_frame, 50, 5, settle=0)
+        assert abs(best - z) < 3, (name, best)
+
+
+def test_scan_reconstructs():
+    from napari_lsft._reconstruction import reconstruct_volume
+    rig, st = rig_on_stage()
+    st.move_to(**rig.landmarks["Polyp"], Z=30)
+    stack = acquire_stack(rig, rig, n_angles=90, angle_stop=180, settle=0, auto_galvo=False,
+                          laser_lines={1: 255})
+    assert stack.shape == (90, FIELD_PX, FIELD_PX)
+    rows = slice(100, 160, 6)
+    vol = reconstruct_volume(stack[:, rows], angle_start=0, angle_stop=180)
+    offs = (np.arange(FIELD_PX) - (FIELD_PX - 1) / 2) * PX_UM
+    rig.zero_rotation()
+    truth = rig.section(-offs[rows][:, None, None], offs[None, :, None],
+                        offs[None, None, :])
+
+    def match(v):
+        return np.corrcoef(v.ravel(), truth.ravel())[0, 1]
+    right, mirrored = match(vol), match(vol[:, :, ::-1])
+    assert right > 0.8 and right > mirrored + 0.1, (right, mirrored)
+    return right, mirrored
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            print("ok", name, fn() or "")
