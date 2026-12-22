@@ -3,8 +3,9 @@
 import numpy as np
 import pytest
 
-from napari_lsft._reconstruction import (estimate_rotation_axis, gpu_name,
-                                         normalize_intensity, reconstruct_volume)
+from napari_lsft._reconstruction import (FusionSettings, Optics, estimate_rotation_axis,
+                                         gpu_name, normalize_intensity,
+                                         reconstruct_volume)
 from napari_lsft._simulate import SimulatedRig, make_phantom
 
 SHAPE = dict(n_x=16, size=48)
@@ -90,11 +91,32 @@ def test_fusion_sharpens(device):
     settings = fusion_settings(device)
     info = {}
     direct = reconstruct_volume(data, 0, 360)
-    fused = reconstruct_volume(data, 0, 360, info=info, **settings)
+    fused = reconstruct_volume(data, 0, 360, info=info, fusion=settings)
     assert info["device"].lower().startswith(device)
     assert 1 - match(fused) < 0.5 * (1 - match(direct)), (match(fused), match(direct))
 
 
 def fusion_settings(device):
-    return dict(method="fusion", sheet_fwhm_px=7.0, fusion_iterations=5,
-                fusion_subsets=4, use_gpu=device)
+    return FusionSettings(sheet_fwhm_px=7.0, iterations=5, subsets=4, device=device)
+
+
+def test_full_image_model_on_the_gpu():
+    if gpu_name() is None:
+        pytest.skip("no usable GPU")
+    data = scan(40, sheet_sigma=3.0, wobble=1.0)
+    direct = reconstruct_volume(data, 0, 360)
+    info = {}
+    settings = FusionSettings(
+        sheet_fwhm_px=7.0, iterations=6, subsets=4, device="gpu",
+        regularizer="hessian", background=True, scatter=True,
+        register_views=True, accelerate=True,
+        optics=Optics(det_blur_px=0.5, det_na=0.1, attenuation="auto",
+                      sheet_rayleigh=80))
+    fused = reconstruct_volume(data, 0, 360, fusion=settings, info=info)
+    assert match(fused) > match(direct), (match(fused), match(direct))
+    assert "mu" in info["attenuation"] and "scatter" in info
+
+
+def test_settings_are_checked():
+    with pytest.raises(ValueError, match="device"):
+        FusionSettings(device="tpu")

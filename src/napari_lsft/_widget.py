@@ -30,8 +30,8 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from ._reconstruction import (display_limits, estimate_rotation_axis, gpu_name,
-                              reconstruct_volume)
+from ._reconstruction import (FusionSettings, Optics, display_limits,
+                              estimate_rotation_axis, gpu_name, reconstruct_volume)
 from ._style import (Collapsible, build_panel, button, finish_panel, form_widget,
                      label)
 from ._tooltips import slow_tooltips
@@ -546,24 +546,8 @@ class LSFTReconstructionWidget(QWidget):
             correct_wobble=self.chk_wobble.isChecked(),
             normalize=self.chk_normalize.isChecked(),
             reverse_rotation=self.chk_reverse.isChecked(),
-            method=self.combo_method.currentData(),
-            sheet_fwhm_px=self.spin_sheet_fwhm.value(),
-            fusion_iterations=self.spin_fusion_iter.value(),
-            fusion_subsets=8,
-            fusion_tv=self.spin_fusion_tv.value(),
-            fusion_accelerate=self.chk_fusion_accel.isChecked(),
-            use_gpu=self.combo_device.currentData(),
-            det_blur_px=self.spin_det_blur.value(),
-            det_na=self.spin_det_na.value(),
-            attenuation=("auto" if self.chk_atten_auto.isChecked()
-                         else self.spin_atten.value() / 100.0),
-            background=self.chk_background.isChecked(),
-            register_views=self.chk_register.isChecked(),
-            sheet_rayleigh=self.spin_rayleigh.value(),
-            sheet_waist=self.spin_waist.value(),
-            regularizer=self.combo_reg.currentData(),
-            sheet_from_high=self.chk_sheet_high.isChecked(),
-            camera_flip=self.chk_cam_flip.isChecked(),
+            fusion=(self._fusion_settings()
+                    if self.combo_method.currentData() == "fusion" else None),
         )
         self._recon_info = {}
         params["info"] = self._recon_info
@@ -576,6 +560,28 @@ class LSFTReconstructionWidget(QWidget):
         self._worker.finished.connect(self._on_finished)
         self._worker.error.connect(self._on_error)
         self._worker.start()
+
+    def _fusion_settings(self) -> FusionSettings:
+        return FusionSettings(
+            sheet_fwhm_px=self.spin_sheet_fwhm.value(),
+            iterations=self.spin_fusion_iter.value(),
+            smoothing=self.spin_fusion_tv.value(),
+            regularizer=self.combo_reg.currentData(),
+            accelerate=self.chk_fusion_accel.isChecked(),
+            background=self.chk_background.isChecked(),
+            register_views=self.chk_register.isChecked(),
+            device=self.combo_device.currentData(),
+            optics=Optics(
+                det_blur_px=self.spin_det_blur.value(),
+                det_na=self.spin_det_na.value(),
+                attenuation=("auto" if self.chk_atten_auto.isChecked()
+                             else self.spin_atten.value() / 100.0),
+                sheet_from_high=self.chk_sheet_high.isChecked(),
+                camera_flip=self.chk_cam_flip.isChecked(),
+                sheet_rayleigh=self.spin_rayleigh.value(),
+                sheet_waist=self.spin_waist.value(),
+            ),
+        )
 
     def _update_method_controls(self, *_):
         """Show the fusion's settings only when it is chosen."""
