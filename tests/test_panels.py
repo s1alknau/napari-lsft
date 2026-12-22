@@ -15,8 +15,8 @@ def control(viewer, messages):
     from napari_lsft._control_widget import LSFTControlWidget
     widget = LSFTControlWidget(viewer)
     yield widget
-    widget.stage_panel.shutdown()
-    widget._close_camera()
+    widget.stage.shutdown()
+    widget.camera.release()
 
 
 @pytest.fixture
@@ -26,48 +26,48 @@ def recon(viewer, messages):
 
 
 def test_nothing_works_unconnected(control, messages):
-    control._start_acquire()
+    control.scan.start()
     assert "Connect both" in messages[-1]
     channel = 1
-    control._laser_rows[channel][2].setChecked(True)
-    assert not control._laser_rows[channel][2].isChecked()  # rolled back
-    control._galvo_on()
+    control.lasers.rows[channel][2].setChecked(True)
+    assert not control.lasers.rows[channel][2].isChecked()  # rolled back
+    control.sheet.switch_on()
     assert "galvo board" in messages[-1]
 
 
 def test_simulated_scan(control, viewer, messages, until):
-    pick(control.combo_source, "simulated")
-    pick(control.combo_scene, False)
-    control._connect_camera()
-    control.chk_auto_galvo.setChecked(False)
-    control._start_acquire()
+    pick(control.camera.combo_source, "simulated")
+    pick(control.camera.combo_scene, False)
+    control.camera.connect_camera()
+    control.scan.chk_auto_galvo.setChecked(False)
+    control.scan.start()
     assert "No laser line" in messages[-1]
-    control._laser_rows[1][2].setChecked(True)
+    control.lasers.rows[1][2].setChecked(True)
     assert control.controller._laser > 0
-    control.btn_live.setChecked(True)
+    control.camera.btn_live.setChecked(True)
     until(lambda: "LSFT live" in viewer.layers)
-    control.spin_nangles.setValue(40)
-    control.spin_settle.setValue(0)
-    control._start_acquire()
-    assert not control.btn_live.isChecked()  # the scan has the camera
-    until(lambda: control.btn_acquire.isEnabled())
+    control.scan.spin_nangles.setValue(40)
+    control.scan.spin_settle.setValue(0)
+    control.scan.start()
+    assert not control.camera.btn_live.isChecked()  # the scan has the camera
+    until(lambda: control.scan.btn_acquire.isEnabled())
     assert viewer.layers["LSFT raw stack"].data.shape == (40, 48, 96)
     assert viewer.layers["LSFT Reconstruction"].data.shape == (48, 96, 96)
-    control.btn_all_off.click()
-    assert control._laser_lines_on() == {} and control.source._laser == 0
-    control._disconnect_camera()
+    control.lasers.btn_all_off.click()
+    assert control.lasers.lines_on() == {} and control.source._laser == 0
+    control.camera.disconnect_camera()
     assert control.source is None and control.controller is None
 
 
 def test_stage_in_the_test_scene(control, viewer, messages, until):
-    stage = control.stage_panel
-    pick(control.combo_source, "simulated")
-    pick(control.combo_scene, True)
-    control._connect_camera()
+    stage = control.stage
+    pick(control.camera.combo_source, "simulated")
+    pick(control.camera.combo_scene, True)
+    control.camera.connect_camera()
     pick(stage.combo_drive, "sim")
     stage._connect()
     stage.stage.speed_um_s = 20000
-    control._laser_rows[1][2].setChecked(True)
+    control.lasers.rows[1][2].setChecked(True)
     assert stage.combo_saved.count() == 7
 
     def idle():
@@ -84,13 +84,13 @@ def test_stage_in_the_test_scene(control, viewer, messages, until):
     until(idle)
     assert "outside" in messages[-1]
     # Locked while a scan runs.
-    control.spin_nangles.setValue(6)
-    control.chk_reconstruct.setChecked(False)
-    control.chk_auto_galvo.setChecked(False)
-    control._start_acquire()
+    control.scan.spin_nangles.setValue(6)
+    control.scan.chk_reconstruct.setChecked(False)
+    control.scan.chk_auto_galvo.setChecked(False)
+    control.scan.start()
     stage._jog("X", 1)
     assert not stage.busy
-    until(lambda: control.btn_acquire.isEnabled())
+    until(lambda: control.scan.btn_acquire.isEnabled())
     stage.disconnect_stage()
     assert control.source.stage is None and stage.combo_saved.count() == 0
 
@@ -111,24 +111,24 @@ class FakeGalvo:
 
 def test_sheet(control, messages):
     control.galvo = galvo = FakeGalvo()
-    control.grp_sheet.setEnabled(True)
-    control.spin_sheet_len.setValue(1.7)
-    control._galvo_on()
+    control.sheet.setEnabled(True)
+    control.sheet.spin_length.setValue(1.7)
+    control.sheet.switch_on()
     name, sheet = galvo.calls[0]
     assert name == "set_sheet" and sheet["axis"] == "X" and sheet["width"] > 0
-    assert "running" in control.lbl_sheet_state.text()
-    assert "150 Hz" in control.lbl_sheet_state.text()
-    control.spin_sheet_hz.setValue(5000)
-    assert "capped" in control.lbl_sheet_geom.text()
-    assert control.btn_sheet_on.text() == "Apply changes"
-    control.spin_aim_x.setValue(0.5)
-    control._galvo_aim()
-    assert "held" in control.lbl_sheet_state.text()
-    control._galvo_rest()
-    assert "at rest" in control.lbl_sheet_state.text()
-    control._disconnect_galvo()  # parks the mirrors before it lets go
+    assert "running" in control.sheet.lbl_state.text()
+    assert "150 Hz" in control.sheet.lbl_state.text()
+    control.sheet.spin_hz.setValue(5000)
+    assert "capped" in control.sheet.lbl_geometry.text()
+    assert control.sheet.btn_on.text() == "Apply changes"
+    control.sheet.spin_aim_x.setValue(0.5)
+    control.sheet.aim()
+    assert "held" in control.sheet.lbl_state.text()
+    control.sheet.to_rest()
+    assert "at rest" in control.sheet.lbl_state.text()
+    control.boards.disconnect_galvo()  # parks the mirrors before it lets go
     assert [c[0] for c in galvo.calls[-2:]] == ["light_sheet_off", "close"]
-    assert control.galvo is None and not control.grp_sheet.isEnabled()
+    assert control.galvo is None and not control.sheet.isEnabled()
 
 
 def test_lasers_go_out_before_the_board_is_released(control):
@@ -138,12 +138,12 @@ def test_lasers_go_out_before_the_board_is_released(control):
         def __getattr__(self, name):
             return lambda *a, **k: calls.append((name, a))
     control.controller = Board()
-    control._laser_rows[4][1].setValue(99)
-    control._laser_rows[4][2].setChecked(True)
+    control.lasers.rows[4][1].setValue(99)
+    control.lasers.rows[4][2].setChecked(True)
     assert calls == [("laser_on", (99, 4))]
-    control._laser_rows[4][1].setValue(120)  # a running line follows
+    control.lasers.rows[4][1].setValue(120)  # a running line follows
     assert calls[-1] == ("laser_on", (120, 4))
-    control._disconnect_esp32()
+    control.boards.disconnect_lsft()
     names = [c[0] for c in calls[2:]]
     assert names == ["laser_off"] * 4 + ["close"] and control.controller is None
 

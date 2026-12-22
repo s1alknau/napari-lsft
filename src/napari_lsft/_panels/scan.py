@@ -1,0 +1,291 @@
+"""The scan itself: settings, start, progress and result."""
+
+from __future__ import annotations
+
+from typing import Optional
+
+import numpy as np
+import psutil
+from napari.utils.notifications import show_info
+from qtpy.QtCore import QThread, Signal
+from qtpy.QtWidgets import (
+    QCheckBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
+    QLabel, QLineEdit, QProgressBar, QPushButton, QSpinBox,
+)
+
+from .._acquire import acquire_stack
+from .._devices.galvo import sheet_max_hz, whole_sweeps
+from .._reconstruction import display_limits, reconstruct_volume
+from .style import button
+
+
+class _RotationMirror:
+    """The real LSFT board, with a simulated camera following its rotation.
+
+    For a dry run of the whole acquisition without a camera: every move goes
+    to the real board (motor, lasers), and the same angle is applied to the
+    simulated rig, so its frames are projections at the angles the motor
+    really turned to -- and the stack reconstructs like a real one.
+    Everything else is the real controller's.
+    """
+
+    def __init__(self, real, sim):
+        self._real, self._sim = real, sim
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def rotate(self, degrees, *args, **kwargs):
+        out = self._real.rotate(degrees, *args, **kwargs)
+        self._sim.rotate(degrees)
+        return out
+
+    def rotate_steps(self, steps, *args, **kwargs):
+        out = self._real.rotate_steps(steps, *args, **kwargs)
+        self._sim.rotate(steps * 360.0 / self._real.steps_per_turn)
+        return out
+
+
+class AcquisitionWorker(QThread):
+    progress = Signal(int, int)
+    finished = Signal(object)  # np.ndarray stack (or path str)
+    error = Signal(str)
+
+    def __init__(self, controller, source, params):
+        super().__init__()
+        self.controller = controller
+        self.source = source
+        self.params = params
+
+    def run(self):
+        try:
+            result = acquire_stack(
+                self.controller, self.source,
+                progress_callback=lambda i, n: self.progress.emit(i, n),
+                **self.params,
+            )
+            self.finished.emit(result)
+        except Exception as e:  # noqa: BLE001
+            import traceback
+            self.error.emit(f"{e}\n{traceback.format_exc()}")
+
+
+class ScanCard(QGroupBox):
+    """The scan itself: settings, start, progress and result."""
+
+    def __init__(self, panel):
+        super().__init__("Acquisition")
+        self.panel = panel
+        self._worker: Optional[AcquisitionWorker] = None
+        form = QFormLayout(self)
+
+        self.spin_nangles = QSpinBox()
+        # A full turn by default: every plane is seen twice, which is what
+        # lets the reconstruction find the axis, its tilt and any wobble.
+        self.spin_nangles.setRange(2, 100000); self.spin_nangles.setValue(360)
+        form.addRow("Frames:", self.spin_nangles)
+        self.spin_astart = QDoubleSpinBox()
+        self.spin_astart.setRange(-360, 360); self.spin_astart.setValue(0)
+        self.spin_astart.setSuffix("°")
+        self.spin_astop = QDoubleSpinBox()
+        self.spin_astop.setRange(0, 720); self.spin_astop.setValue(360)
+        self.spin_astop.setSuffix("°")
+        row = QHBoxLayout()
+        row.addWidget(self.spin_astart, 1)
+        row.addWidget(QLabel("to"))
+        row.addWidget(self.spin_astop, 1)
+        form.addRow("Angles:", row)
+        self.spin_settle = QDoubleSpinBox()
+        self.spin_settle.setRange(0, 5); self.spin_settle.setValue(0.05)
+        self.spin_settle.setSingleStep(0.01)
+        self.spin_settle.setSuffix(" s")
+        form.addRow("Settle time:", self.spin_settle)
+        self.chk_transpose = QCheckBox("Capillary lies left to right in the image")
+        self.chk_transpose.setToolTip(
+            "The reconstruction expects the capillary upright in the image "
+            "(top to bottom). Tick this if it lies across; the images are then "
+            "turned while scanning.")
+        form.addRow(self.chk_transpose)
+        self.chk_auto_galvo = QCheckBox("Light sheet on during the scan")
+        self.chk_auto_galvo.setChecked(True)
+        form.addRow(self.chk_auto_galvo)
+
+        row_out = QHBoxLayout()
+        self.edit_out = QLineEdit("")
+        self.edit_out.setPlaceholderText(".h5 or .zarr (optional)")
+        b_browse = QPushButton("...")
+        b_browse.clicked.connect(self._browse_out)
+        row_out.addWidget(self.edit_out); row_out.addWidget(b_browse)
+        form.addRow("Save raw to:", row_out)
+
+        self.chk_reconstruct = QCheckBox("Reconstruct 3D volume after scan")
+        self.chk_reconstruct.setChecked(True)
+        form.addRow(self.chk_reconstruct)
+
+        # The control widget puts these two in the footer.
+        self.btn_acquire = button("Start scan", self.start, "primary")
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setVisible(False)
+
+    @property
+    def busy(self) -> bool:
+        return self._worker is not None and self._worker.isRunning()
+
+    def _browse_out(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save raw stack", "", "HDF5 (*.h5 *.hdf5);;Zarr (*.zarr)")
+        if path:
+            self.edit_out.setText(path)
+
+    def _use_galvo_trigger(self) -> bool:
+        """Let the galvo board trigger the camera; False (and why) if not."""
+        if self.panel.galvo is None:
+            show_info("Trigger is set to Galvo, but no galvo board is connected.")
+            return False
+        if not self.panel.galvo.can_trigger:
+            show_info("The galvo firmware cannot trigger the camera yet. Flash "
+                      "the current one, or set Trigger to Software.")
+            return False
+        if not (self.chk_auto_galvo.isChecked() or self.panel.sheet.running):
+            show_info("Trigger is set to Galvo, but the light sheet is off. "
+                      "Tick 'Light sheet on during the scan' or switch it on.")
+            return False
+        sheet = self.panel.sheet.settings()
+        hz = round(min(sheet["hz"], sheet_max_hz(sheet["width"], sheet["rounding"])), 2)
+        if hz <= 0:
+            show_info("Trigger is set to Galvo, but the light sheet has no length.")
+            return False
+        try:
+            exposure = whole_sweeps(self.panel.camera.spin_exposure.value() / 1000, hz)
+            self.panel.source.set_exposure(exposure * 1e6)
+            self.panel.source.use_trigger(self.panel.galvo.trigger_frame)
+        except Exception as e:  # noqa: BLE001
+            show_info(f"Galvo trigger could not be set up: {e}")
+            return False
+        self.panel.camera.spin_exposure.blockSignals(True)
+        self.panel.camera.spin_exposure.setValue(exposure * 1000)
+        self.panel.camera.spin_exposure.blockSignals(False)
+        return True
+
+    def start(self):
+        if self.panel.controller is None or self.panel.source is None:
+            show_info("Connect both the ESP32 and the camera first.")
+            return
+        if self.busy:
+            show_info("Acquisition already running.")
+            return
+        if self.panel.stage.busy:
+            show_info("The stage is still moving.")
+            return
+        if not self.panel.lasers.lines_on():
+            show_info("No laser line is on - the stack would be dark. "
+                      "Switch at least one on in Illumination.")
+            return
+        if self.chk_auto_galvo.isChecked() and self.panel.galvo is None:
+            # Without a galvo board there is nothing to switch: falling back to
+            # the ESP32 would call /dac_act, which its firmware only
+            # acknowledges. Say so rather than record a stack in the dark.
+            show_info("'Light sheet on during the scan' is ticked but no galvo board is connected "
+                      "- the sheet will not be switched. Connect it, or untick "
+                      "the box and drive the sweep yourself.")
+
+        if self.panel.galvo is not None:
+            # The sweep the acquisition switches on is the one set here.
+            self.panel.galvo.set_sheet(**self.panel.sheet.settings())
+
+        params = dict(
+            n_angles=self.spin_nangles.value(),
+            angle_start=self.spin_astart.value(),
+            angle_stop=self.spin_astop.value(),
+            laser_lines=self.panel.lasers.lines_on(),
+            auto_galvo=self.chk_auto_galvo.isChecked(),
+            sheet=self.panel.galvo,
+            settle=self.spin_settle.value(),
+            output=self.edit_out.text().strip() or None,
+            transpose=self.chk_transpose.isChecked(),
+        )
+        self.panel.camera.stop_live()  # the scan needs the camera to itself
+        self._galvo_triggered = (self.panel.camera.combo_source.currentData() == "gxipy"
+                                 and self.panel.camera.combo_trigger.currentData() == "galvo")
+        if self._galvo_triggered and not self._use_galvo_trigger():
+            return
+        self._reconstruct_after = self.chk_reconstruct.isChecked()
+        self._acq_params = params
+
+        self.progress_bar.setVisible(True)
+        self.progress_bar.setMaximum(params["n_angles"])
+        self.progress_bar.setValue(0)
+        self.btn_acquire.setEnabled(False)
+        self.panel.stage.set_locked(True)
+
+        controller = self.panel.controller
+        if (self.panel.camera.combo_source.currentData() == "simulated"
+                and self.panel.controller is not self.panel.source):
+            controller = _RotationMirror(self.panel.controller, self.panel.source)
+        self._worker = AcquisitionWorker(controller, self.panel.source, params)
+        self._worker.progress.connect(lambda i, n: self.progress_bar.setValue(i))
+        self._worker.finished.connect(self._on_finished)
+        self._worker.error.connect(self._on_error)
+        self._worker.start()
+
+    def _after_acquisition(self):
+        self.panel.stage.set_locked(False)
+        # With auto light sheet the acquisition switched the sweep off again.
+        if self._acq_params.get("auto_galvo") and self.panel.galvo is not None:
+            self.panel.sheet.show_state("rest")
+        if self._galvo_triggered and self.panel.source is not None:
+            try:
+                self.panel.source.use_trigger(None)  # live view needs no sheet
+            except Exception as e:  # noqa: BLE001 - e.g. cable pulled
+                show_info(f"Camera: {e}")
+
+    def _on_finished(self, result):
+        self.progress_bar.setVisible(False)
+        self.btn_acquire.setEnabled(True)
+        self._after_acquisition()
+
+        if not isinstance(result, np.ndarray):
+            show_info(f"Acquisition saved to {result}")
+            return
+
+        self.panel.viewer.add_image(result, name="LSFT raw stack")
+
+        # The volume has the image's width twice: a full-size image makes tens
+        # of gigabytes, which would take napari down with it.
+        need = 4.0 * result.shape[1] * result.shape[2] ** 2 + 8.0 * result.size
+        free = psutil.virtual_memory().available
+        if self._reconstruct_after and need > 0.8 * free:
+            show_info(
+                f"Raw stack {result.shape} acquired. Too large to reconstruct at "
+                f"full size (about {need / 1e9:.0f} GB, {free / 1e9:.0f} GB free): use "
+                "'Downsample' in the reconstruction panel, or more binning.")
+        elif self._reconstruct_after:
+            show_info("Reconstructing 3D volume...")
+            info = {}
+            volume = reconstruct_volume(
+                result,
+                angle_start=self._acq_params["angle_start"],
+                angle_stop=self._acq_params["angle_stop"],
+                auto_center=True,
+                correct_wobble=True,
+                info=info,
+            )
+            show_info(f"Axis {info.get('axis_offset_px', 0):+.2f} px, tilt "
+                      f"{info.get('axis_tilt_px_per_row', 0):+.4f} px/row; "
+                      f"{info.get('wobble', '')}"
+                      + (f" - {info['axis_warning']}" if info.get("axis_warning") else ""))
+            layer = self.panel.viewer.add_image(
+                volume, name="LSFT Reconstruction", rendering="mip",
+                colormap="magma", contrast_limits=display_limits(volume))
+            layer.contrast_limits_range = (0, 1)  # the slider's full travel
+            if self.panel.viewer.dims.ndisplay != 3:
+                self.panel.viewer.dims.ndisplay = 3
+            show_info(f"Done: raw {result.shape} -> volume {volume.shape}")
+        else:
+            show_info(f"Acquired raw stack {result.shape}")
+
+    def _on_error(self, msg):
+        self.progress_bar.setVisible(False)
+        self.btn_acquire.setEnabled(True)
+        self._after_acquisition()
+        show_info(f"Acquisition error: {msg}")

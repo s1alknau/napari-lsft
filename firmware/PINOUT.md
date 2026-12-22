@@ -19,7 +19,7 @@ Source of truth is [`src/config.h`](src/config.h); this table only mirrors it.
 | 19 | 4 | 405 nm |
 
 The wavelength column is the rig's own labelling, held in `LASER_LINES` in
-[`_control_widget.py`](../src/napari_lsft/_control_widget.py) — the firmware
+[`_panels/lasers.py`](../src/napari_lsft/_panels/lasers.py) — the firmware
 only knows channel numbers.
 
 ### A axis — capillary rotation (28BYJ-48 + ULN2003)

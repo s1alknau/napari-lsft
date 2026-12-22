@@ -32,9 +32,9 @@ from qtpy.QtWidgets import (
 
 from ._reconstruction import (FusionSettings, Optics, display_limits,
                               estimate_rotation_axis, gpu_name, reconstruct_volume)
-from ._style import (Collapsible, build_panel, button, finish_panel, form_widget,
+from ._panels.style import (Collapsible, build_panel, button, finish_panel, form_widget,
                      label)
-from ._tooltips import slow_tooltips
+from ._panels.tooltips import slow_tooltips
 
 
 # ---------------------------------------------------------------------------

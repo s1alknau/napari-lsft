@@ -19,9 +19,9 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from ._devices.stage import (AXES, MicroManagerStage, SimulatedStage, Stage,
+from .._devices.stage import (AXES, MicroManagerStage, SimulatedStage, Stage,
                      StageStopped, UC2Stage, autofocus)
-from ._style import button, label, set_role, status_text
+from .style import button, label, set_role, status_text
 
 
 class StageWorker(QThread):
@@ -58,11 +58,11 @@ def _spin(lo, hi, value, decimals, suffix, tip=""):
 
 
 class StagePanel(QWidget):
-    """``host`` is the control widget: it owns the board, camera and scan."""
+    """``panel`` is the control widget: it owns the board, camera and scan."""
 
-    def __init__(self, host):
+    def __init__(self, panel):
         super().__init__()
-        self.host = host
+        self.panel = panel
         self.stage: Optional[Stage] = None
         self._worker: Optional[StageWorker] = None
         self._locked = False
@@ -327,7 +327,7 @@ class StagePanel(QWidget):
             if not port:
                 raise ValueError("Enter the COM port of the UC2 board.")
             return UC2Stage(scale, port=port, **limits)
-        board = self.host.controller
+        board = self.panel.controller
         if not hasattr(board, "client"):  # none, or the simulated rig
             raise ValueError("Connect the LSFT board first (Controller boards).")
         return UC2Stage(scale, controller=board, **limits)
@@ -352,7 +352,7 @@ class StagePanel(QWidget):
 
     def couple_simulation(self):
         """Let a simulated stage act on the images of a simulated camera."""
-        source = self.host.source
+        source = self.panel.source
         simulated = isinstance(self.stage, SimulatedStage)
         if hasattr(source, "wobble_at"):  # a SimulatedRig
             source.stage = self.stage if simulated else None
@@ -422,7 +422,7 @@ class StagePanel(QWidget):
                 finished(result)
             if self._resume_live:
                 self._resume_live = False
-                self.host.btn_live.setChecked(True)
+                self.panel.camera.btn_live.setChecked(True)
         worker.done.connect(end)
         worker.error.connect(lambda m: end(None, m))
         self._refresh()
@@ -487,14 +487,14 @@ class StagePanel(QWidget):
         self.combo_saved.clearEditText()
 
     def _autofocus(self):
-        host, stage = self.host, self.stage
-        if host.source is None:
+        panel, stage = self.panel, self.stage
+        if panel.source is None:
             show_info("Stage: connect the camera first.")
             return
         half, step = self.spin_af_range.value(), self.spin_af_step.value()
-        self._resume_live = host.btn_live.isChecked()
-        host._stop_live()  # the autofocus needs the camera to itself
-        source = host.source
+        self._resume_live = panel.camera.btn_live.isChecked()
+        panel.camera.stop_live()  # the autofocus needs the camera to itself
+        source = panel.source
         self.busy_with_camera = True
         self._run(
             lambda w: autofocus(stage, source.get_frame, half, step,
