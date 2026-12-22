@@ -35,6 +35,7 @@ from qtpy.QtWidgets import (
 )
 
 from ._reconstruction import estimate_rotation_axis, gpu_name, reconstruct_volume
+from ._tooltips import slow_tooltips
 
 
 # ---------------------------------------------------------------------------
@@ -85,6 +86,7 @@ class LSFTReconstructionWidget(QWidget):
         self.viewer = napari_viewer
         self._worker: Optional[ReconstructionWorker] = None
         self._init_ui()
+        slow_tooltips(self)
 
     def _init_ui(self):
         # Everything sits in a scroll area: the panel is taller than most
