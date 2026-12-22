@@ -14,7 +14,7 @@ from .._devices.galvo import (
     sheet_geometry, sheet_max_hz, SHEET_MM_PER_DEG_MECH, SHEET_SHAPES,
     sheet_uniform_fraction,
 )
-from .style import Collapsible, form_widget
+from .style import Collapsible, FormWidget
 
 
 class SheetCard(QGroupBox):
@@ -142,7 +142,7 @@ class SheetCard(QGroupBox):
         vbox.addLayout(row)
 
         # ---- aiming the mirrors by hand ----
-        w_aim, aim = form_widget()
+        w_aim = FormWidget()
         self.spin_aim_x = QDoubleSpinBox()
         self.spin_aim_y = QDoubleSpinBox()
         for spin, axis, label in ((self.spin_aim_x, "X", "Horizontal (X):"),
@@ -154,7 +154,7 @@ class SheetCard(QGroupBox):
             spin.setSuffix(" mm")
             spin.setToolTip("Beam position in the sample, relative to the "
                             "mirror's rest position. Applied with 'Move'.")
-            aim.addRow(label, spin)
+            w_aim.form.addRow(label, spin)
         row = QHBoxLayout()
         b_move = QPushButton("Move")
         b_move.clicked.connect(self.aim)
@@ -162,15 +162,15 @@ class SheetCard(QGroupBox):
         b_rest.clicked.connect(self.to_rest)
         row.addWidget(b_move)
         row.addWidget(b_rest)
-        aim.addRow(row)
+        w_aim.form.addRow(row)
         vbox.addWidget(Collapsible("Point the beam by hand", w_aim))
 
         # ---- advanced: what the board is actually sent ----
-        w_adv, adv_form = form_widget()
+        w_adv = FormWidget()
 
         self.lbl_codes = QLabel()
         self.lbl_codes.setWordWrap(True)
-        adv_form.addRow("Sent to board:", self.lbl_codes)
+        w_adv.form.addRow("Sent to board:", self.lbl_codes)
 
         # Raw codes, for measuring the transfer function with a meter.
         tip = (f"{DAC_ZERO_CODE} = 0 V (rest), {DAC_FULL_CODE} = +5 V, "
@@ -184,10 +184,10 @@ class SheetCard(QGroupBox):
             spin.setValue(DAC_ZERO_CODE)
             spin.setSingleStep(25)
             spin.setToolTip(tip)
-            adv_form.addRow(label, spin)
+            w_adv.form.addRow(label, spin)
         b_park = QPushButton("Hold these codes")
         b_park.clicked.connect(self.hold_codes)
-        adv_form.addRow(b_park)
+        w_adv.form.addRow(b_park)
         vbox.addWidget(Collapsible("Advanced: DAC codes", w_adv))
 
         for w in (self.spin_length, self.spin_shift,

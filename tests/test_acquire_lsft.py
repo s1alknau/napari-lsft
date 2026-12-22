@@ -13,7 +13,6 @@ Runnable either with pytest or directly:  python test_acquire_lsft.py
 import importlib.util
 import json
 import socket
-import sys
 import threading
 import tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer

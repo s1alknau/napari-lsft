@@ -6,8 +6,7 @@ frames straight to disk (HDF5 or Zarr), one angle at a time, so long scans are
 never held entirely in RAM and survive a crash mid-acquisition.
 """
 
-from pathlib import Path
-from typing import Any, List, Optional, Sequence, Tuple, Union
+from typing import Any, List
 
 import numpy as np
 

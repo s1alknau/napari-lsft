@@ -10,6 +10,11 @@ def pick(combo, data):
     combo.setCurrentIndex(index)
 
 
+def press(card, text):
+    from qtpy.QtWidgets import QPushButton
+    next(b for b in card.findChildren(QPushButton) if b.text() == text).click()
+
+
 @pytest.fixture
 def control(viewer, messages):
     from napari_lsft._control_widget import LSFTControlWidget
@@ -151,24 +156,24 @@ def test_lasers_go_out_before_the_board_is_released(control):
 def test_reconstruction_panel(recon, viewer, messages, until, tmp_path, monkeypatch):
     from qtpy.QtWidgets import QFileDialog
     from test_reconstruction import scan
-    recon._start_reconstruction()
+    recon.start()
     assert "No input layer" in messages[-1]
     viewer.add_image(scan(), name="raw")
-    assert "90 frames" in recon.lbl_data.text()
-    recon._estimate_cor()
+    assert "90 frames" in recon.data.lbl_data.text()
+    recon.axis.measure()
     assert "Axis offset" in messages[-1]
-    recon._start_reconstruction()
+    recon.start()
     until(lambda: recon.btn_reconstruct.isEnabled())
     assert "Reconstruction complete" in messages[-1]
     vol = viewer.layers["LSFT Reconstruction"].data
     assert vol.shape == (16, 48, 48)
     import h5py
     import tifffile
-    for fmt, name in (("tiff", "v.tif"), ("hdf5", "v.h5"), ("zarr", "v.zarr")):
+    for fmt, name in (("TIFF", "v.tif"), ("HDF5", "v.h5"), ("Zarr", "v.zarr")):
         path = tmp_path / name
         monkeypatch.setattr(QFileDialog, "getSaveFileName",
                             lambda *a, p=path, **k: (str(p), ""))
-        recon._save_volume(fmt)
+        press(recon.save, fmt)
         assert path.exists() and "Saved" in messages[-1]
     assert np.allclose(tifffile.imread(tmp_path / "v.tif"), vol)
     with h5py.File(tmp_path / "v.h5") as f:
@@ -176,23 +181,23 @@ def test_reconstruction_panel(recon, viewer, messages, until, tmp_path, monkeypa
 
 
 def test_fusion_settings_show_when_chosen(recon):
-    assert recon.card_fusion.isHidden()
-    pick(recon.combo_method, "fusion")
-    assert not recon.card_fusion.isHidden()
-    pick(recon.combo_device, "cpu")
-    assert not recon.combo_reg.isEnabled()
-    recon.chk_auto_center.setChecked(False)
-    assert recon.spin_axis_tilt.isEnabled()
+    assert recon.method.details_card.isHidden()
+    pick(recon.method.combo_method, "fusion")
+    assert not recon.method.details_card.isHidden()
+    pick(recon.method.combo_device, "cpu")
+    assert not recon.method.details.combo_reg.isEnabled()
+    recon.axis.chk_auto_center.setChecked(False)
+    assert recon.axis.spin_axis_tilt.isEnabled()
 
 
 def test_fusion_from_the_panel(recon, viewer, messages, until):
     from test_reconstruction import scan
     viewer.add_image(scan(40, sheet_sigma=3.0)[:, :6], name="raw")
-    pick(recon.combo_method, "fusion")
-    pick(recon.combo_device, "cpu")
-    recon.spin_fusion_iter.setValue(1)
-    recon.spin_sheet_fwhm.setValue(7)
-    recon._start_reconstruction()
+    pick(recon.method.combo_method, "fusion")
+    pick(recon.method.combo_device, "cpu")
+    recon.method.spin_fusion_iter.setValue(1)
+    recon.method.spin_sheet_fwhm.setValue(7)
+    recon.start()
     until(lambda: recon.btn_reconstruct.isEnabled(), 60)
     assert "fusion, sheet FWHM 7.0 px, 1 passes" in messages[-1]
     assert "on CPU" in messages[-1]

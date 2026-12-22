@@ -127,12 +127,14 @@ class Collapsible(QFrame):
         self.content.setVisible(on)
 
 
-def form_widget():
-    """An empty container with a form layout: ``(widget, form)``."""
-    w = set_role(QWidget(), "plain")
-    form = QFormLayout(w)
-    form.setContentsMargins(6, 2, 6, 6)
-    return w, form
+class FormWidget(QWidget):
+    """A container with a form layout, ``form``: the inside of a Collapsible."""
+
+    def __init__(self):
+        super().__init__()
+        set_role(self, "plain")
+        self.form = QFormLayout(self)
+        self.form.setContentsMargins(6, 2, 6, 6)
 
 
 def build_panel(panel: QWidget):
