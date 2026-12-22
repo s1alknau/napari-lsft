@@ -10,9 +10,12 @@ rather than the ``/dac_act`` of :meth:`ESP32Controller.light_sheet_on`. See
 Three properties of that firmware shape this client, and all three were found
 the hard way:
 
-* **Opening the port reboots it.** pyserial asserts DTR/RTS on open and the
-  S3's USB-Serial/JTAG treats that as a reset, so the first command has to wait
-  out the boot or it is lost.
+* **Opening the port used to reboot it.** pyserial asserts DTR/RTS on open
+  (and Windows drops them on close); the S3's USB-Serial/JTAG reads the moment
+  RTS is set while DTR is clear as a reset. :func:`open_without_reset` now
+  opens with both lines held low from the start, so neither opening nor
+  closing should reset the board. :meth:`GalvoScanner.connect` still falls
+  back to waiting out a boot if the first query goes unanswered.
 * **Serial is serviced once per rendered frame.** Replies take up to a whole
   frame, and a long command overruns the USB-CDC receive buffer while the board
   is busy drawing -- it is then silently truncated and never answered. So every
@@ -119,6 +122,66 @@ DAC_SAFE_WIDTH = DAC_ZERO_CODE - volts_to_code(1.0)
 DAC_SAFE_CENTER = DAC_ZERO_CODE - DAC_SAFE_WIDTH // 2
 
 
+# --------------------------------------------------------------------------
+# Speed limits
+# --------------------------------------------------------------------------
+# The voltage window above keeps every code legal; it says nothing about how
+# fast the codes change. A full-width sweep with a big step and no dwell is a
+# near-square wave at full deflection in the kHz range -- every value inside
+# 0..5 V, the coil and driver overheating. So the sweep is held to:
+#
+# * at most GALVO_MAX_JUMP_CODES per point (~0.13 V), and
+# * at most GALVO_MAX_SLEW_CODES_PER_MS (~1 V/ms): the full 5 V travel takes
+#   at least 5 ms, so a full-width sweep tops out at a ~100 Hz triangle and a
+#   1 V sweep at ~500 Hz.
+#
+# The firmware enforces the same two numbers on every DAC word (SPIRenderer.h);
+# the plugin applies them too, so its settings say what really happens and an
+# older firmware is protected as well. Provisional, chosen conservatively
+# without the scanner's datasheet: raise both together, here and in the
+# firmware, only against its large-signal bandwidth and RMS current rating.
+GALVO_MAX_JUMP_CODES = 64
+GALVO_MAX_SLEW_CODES_PER_MS = 500
+
+
+def min_dwell_us(step: int) -> int:
+    """Shortest dwell per point that keeps a sweep of ``step`` codes within
+    the slew limit."""
+    step = max(1, int(step))
+    return -(-step * 1000 // GALVO_MAX_SLEW_CODES_PER_MS)  # ceil
+
+
+def sweep_hz(width: int, step: int, dwell_us: int) -> float:
+    """Upper bound on the triangle frequency of a snake sweep.
+
+    Counts only the dwell (or the slew minimum). The firmware's own cost per
+    point -- about half a millisecond, PINOUT.md "Scanning: the point count
+    sets the rate" -- comes on top, so the real sweep is slower.
+    """
+    points = max(1, int(width) // max(1, int(step)))
+    period_us = 2 * points * max(int(dwell_us), min_dwell_us(step), 1)
+    return 1e6 / period_us
+
+
+def open_without_reset(port: str, baudrate: int = 115200, timeout: float = 0.3):
+    """Open ``port`` with DTR and RTS held low, so the ESP32-S3 does not reset.
+
+    The S3's USB-Serial/JTAG resets the chip when RTS is asserted while DTR is
+    clear. pyserial's default open asserts both, one after the other, and
+    closing drops them again -- each passes through that state. Fixing both
+    lines low *before* the port opens means they never change, on open or on
+    close. Flashing still needs the reset; esptool does its own.
+    """
+    import serial  # lazy: optional dependency
+
+    ser = serial.Serial()
+    ser.port, ser.baudrate, ser.timeout = port, baudrate, timeout
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
+    return ser
+
+
 class GalvoNotAvailable(RuntimeError):
     """Raised when pyserial is missing or the board could not be reached."""
 
@@ -138,7 +201,9 @@ class GalvoScanner:
         Seconds to wait for a reply. Generous by default because the firmware
         only reads serial between frames.
     boot_delay : float
-        Seconds to wait after opening the port, while the board reboots.
+        Seconds to wait if the board does not answer at once -- it has just
+        been plugged in or powered, or the port was opened elsewhere with the
+        reset lines toggled. Not spent on a normal connect any more.
     """
 
     def __init__(
@@ -171,23 +236,32 @@ class GalvoScanner:
     # Connection
     # ------------------------------------------------------------------ #
     def connect(self, configure: bool = True):
-        """Open the port, wait out the reboot, and apply the sweep settings."""
+        """Open the port without resetting the board and apply the sweep settings.
+
+        The port is opened with DTR/RTS held low (:func:`open_without_reset`),
+        so the board keeps running and the first query is answered at once. If
+        it is not -- the board is still booting -- wait ``boot_delay`` once and
+        ask again.
+        """
         try:
-            import serial  # lazy: optional dependency
+            import serial  # noqa: F401  lazy: optional dependency
         except ImportError as e:
             raise GalvoNotAvailable(
                 "pyserial is not installed. Run `pip install pyserial` in the "
                 "environment that runs napari."
             ) from e
         try:
-            self._serial = serial.Serial(self.port, self.baudrate, timeout=0.3)
+            self._serial = open_without_reset(self.port, self.baudrate, timeout=0.3)
         except Exception as e:  # pragma: no cover - hardware dependent
             raise GalvoNotAvailable(f"Could not open {self.port}: {e}") from e
 
-        time.sleep(self.boot_delay)
         self._serial.reset_input_buffer()
-
-        state = self.command({"task": "/state_get"}) or {}
+        state = self.command({"task": "/state_get"}, wait=1.5)
+        if not state:
+            time.sleep(self.boot_delay)
+            self._serial.reset_input_buffer()
+            state = self.command({"task": "/state_get"})
+        state = state or {}
         name = state.get("identifier_name")
         if name != "UC2_GalvoScanner":
             self.close()
@@ -288,6 +362,10 @@ class GalvoScanner:
         axis first: collapsing it makes the frame short, so every command after
         it is answered quickly.
 
+        ``step`` is capped at :data:`GALVO_MAX_JUMP_CODES` and ``dwell_us``
+        raised to :func:`min_dwell_us` -- the sweep never runs faster than the
+        scanner is allowed to, whatever is asked for.
+
         ``axis`` selects which DAC output sweeps -- ``"Y"`` (DAC B) or ``"X"``
         (DAC A). Y is the firmware's fast axis and the natural choice, but a rig
         with a single scanner has only one output wired, and it may well be the
@@ -303,13 +381,16 @@ class GalvoScanner:
         lo = self._clamp(int(center) - half)
         hi = self._clamp(int(center) + half)
         park = self._clamp(park)
+        # Speed limits (see GALVO_MAX_JUMP_CODES): smaller steps, longer dwell.
+        step = min(max(1, int(step)), GALVO_MAX_JUMP_CODES)
+        dwell_us = max(int(dwell_us), min_dwell_us(step))
 
         steps = [
             {"task": "/galvo_act", f"{slow}_MIN": park, f"{slow}_MAX": park},
             {"task": "/galvo_act", f"STEP_{slow}": 1,
              f"STEP_{fast}": max(1, int(step))},
             {"task": "/galvo_act", f"{fast}_MIN": lo, f"{fast}_MAX": hi},
-            {"task": "/galvo_act", "tPixelDwelltime": max(0, int(dwell_us)),
+            {"task": "/galvo_act", "tPixelDwelltime": dwell_us,
              "SNAKE": bool(snake)},
         ]
         ok = True

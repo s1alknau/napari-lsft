@@ -204,10 +204,17 @@ coil. Movement was never the test; staying cold is.
    2026-12-16. No host process is needed to establish it, and closing the
    port no longer parks the mirrors at 4 V. The `galvoctl.py` hold is a
    convenience for commanding positions, not a safety measure, and never was.
-3. Signal plugs on, then 24 V, hand on the switch, 15 s.
-4. Mirror settles to centre, one click, then silence. Anything continuous is
+3. **If a script is going to run, open its serial port now** — before the
+   24 V, not after. Any program that toggles DTR/RTS resets the S3 when it
+   opens or closes COM7 (serial monitors, ImSwitch, esptool, older copies of
+   these tools). `napari_lsft` and `tools/galvo/*.py` hold both lines low
+   since 2026-12-17 and should not reset it at all — but that is not yet
+   measured (see *Reset-free port and boot park* below), so the rule stands
+   until it is. Keep the port open until the 24 V are off again.
+4. Signal plugs on, then 24 V, hand on the switch, 15 s.
+5. Mirror settles to centre, one click, then silence. Anything continuous is
    the servo oscillating — switch off.
-5. Touch both galvos and both drivers before commanding anything.
+6. Touch both galvos and both drivers before commanding anything.
 
 **Shutting down:** 24 V off *first*, before anything else is touched. The
 reason changed in December 2026 but the rule did not: the board now holds
@@ -221,14 +228,14 @@ The two scanners sit on one L-bracket, turned 90° against each other and
 offset in height — the usual X-Y pair, the beam going from the first mirror
 to the second.
 
-| | Mirror | Marked on the rig | `GALVO SIG` header | Shaft | Beam sweeps |
-|---|---|---|---|---|---|
-| **DAC A** (X) | **lower** | red **`A`** | **`J1005`** (`L`) | horizontal | vertically |
-| **DAC B** (Y) | **upper** | blue flag | **`J1006`** (`R`) | vertical | horizontally |
+| | Mirror | Marked on the rig | `GALVO SIG` header | Beam sweeps |
+|---|---|---|---|---|
+| **DAC A** (X) | **lower** | red **`A`** | **`J1005`** (`L`) | **horizontally** |
+| **DAC B** (Y) | **upper** | blue flag | **`J1006`** (`R`) | **vertically** |
 
 Both scanners are flagged on the rig: a **red** marker on the lower one,
 labelled `A`, and a **blue** one on the upper. The lower is the scanner fed
-from the horizontal header. The two are identical and carry nothing else
+from `J1005`. The two are identical and carry nothing else
 that distinguishes them, so those flags are the primary record — this table
 only repeats them.
 
@@ -240,16 +247,85 @@ lose track of, and three attempts at it produced no usable answer.
 **An earlier version of this table had the two mirrors the other way
 round.** It was read off a photograph rather than measured.
 
-The **sweep directions** are still derived from the shafts, not seen with a
-beam, and are the one part of this table that remains unverified. Confirm
-them once the laser is in the path. All of it holds only for the bracket as
-mounted — turn it and they turn with it.
+**The sweep directions were wrong until 2026-12-16**, and in exactly the
+same way as the mirror assignment before them: inferred rather than seen.
+They had been read off the shaft orientations, which predicted the opposite
+of what the beam does.
+
+Seen with the green laser on the rig: driving **X** alone between 0 V and
++3 V, eight steps of three seconds each, moves the spot **sideways**. The
+long window was the point — a 24 s run on 2026-12-16 produced two reports
+that could not both be true, because the phases were shorter than the lag
+between seeing something and writing it down. Give each axis a minute.
+
+The **shaft column is therefore gone** from the table above. It was the
+basis of the wrong prediction, so it is not evidence; if the orientations
+are ever wanted, read them off the rig afresh.
+
+All of it holds only for the bracket as mounted — turn it and they turn
+with it.
 
 The firmware treats **Y as the fast axis**, which as wired is the **upper**
-mirror. If the sheet turns out to be formed by the lower one, swap the two
-signal plugs.
+mirror — the one that sweeps *vertically*. A sheet that has to lie flat is
+therefore formed by the **lower** mirror, DAC A.
+
+That needs no re-plugging. `configure_sheet(axis="X")` parks Y and makes
+DAC A the swept axis; every sweep on 2026-12-16 was run that way.
 
 Label the upper one `B` as well, so neither depends on memory.
+
+### Scanning: the point count sets the rate
+
+First continuous sweeps, 2026-12-16. They run in the firmware's own scan mode
+— `configure_sheet()` sets the limits, `{"SINGLE": false}` starts it — not
+word by word over serial. The board scans by itself; the host only watches.
+
+**`tPixelDwelltime` is not what governs the rate.** A sweep over 0…+3 V with
+`STEP_X = 8` makes 188 stops. Asked for 60 Hz, i.e. 88 µs a stop, it visibly
+crawled: the spot wandered instead of fusing into a line, so it ran under
+about 20 Hz. That puts the firmware's own cost near **half a millisecond per
+point**, which swamps any dwell shorter than itself. The galvo README says
+the same from the other side: ~900 Hz is reachable *with few points*.
+
+So a light sheet is set up by **raising `STEP`**, not by shortening the dwell.
+Two dozen stops across the sweep are plenty — the mirror's inertia smooths
+what is left of the staircase.
+
+### The sweep is one-sided
+
+0 V is the mirror's mechanical centre, and this board cannot go below it: at
+code 4095, the far end of the range, the output is **−54 mV**. The scanner
+itself would take ±5 V and deflect both ways; the output stage reaches only
+one of them. "Differential" describes how the signal is carried — each leg
+swings half the amplitude either side of ground — not that the difference
+between them can change sign. It cannot: pin 2 never falls below pin 3.
+
+- **Align on mid-sweep, not on the rest position.** A 0…+5 V sweep whose
+  centre at +2.5 V sits on the optical axis is optically the same as ±2.5 V
+  about that axis. The rest position then lies at one edge of the sheet,
+  which is harmless but surprising the first time.
+- **Which side is a wiring choice.** Swap `+` and `−` at the driver and the
+  same sweep runs the other way.
+- **Half the scanner's travel is unreachable, and it does not matter.** The
+  optics pass ±4° (CAD `LIESMICH.md`, Stand 6); half the travel is several
+  times that.
+
+Making it two-sided means shifting the offset term of the output stage. The
+rails would allow it — the TPS5430's −12 V is measured present — and it would
+also free the 3.1 V of span now wasted above +5 V. The schematic is upstream
+in `KICAD/`, which was deliberately not vendored.
+
+### Thermal, with a scan actually running
+
+| Run | Galvos | Drivers |
+|---|---|---|
+| 0…+0.5 V, 50 Hz, 15 s | cold | lukewarm |
+| 0…+3 V, 15 s, then 30 s | cold | lukewarm |
+
+Lukewarm drivers are the quiescent dissipation at ±24 V and would be there
+with the mirrors standing still. **Scanning did not warm the galvos at all**
+— which is what the November criterion asks for, now under the heaviest load
+this rig has carried.
 
 ### Nothing in the set is defective
 
@@ -376,6 +452,51 @@ switch or a relay enabled by the firmware, not a shared supply.
 
 As before: the status reply echoes the firmware *variable*, not the DAC.
 Confirm with a meter at the signal header right after a reset.
+
+### Reset-free port and boot park — 2026-12-17, not yet measured
+
+Two software changes aimed at the switch-on problem. Neither replaces the
+24 V-off rule until the measurements below have been made.
+
+**1. Opening the port no longer resets the S3 (host side).** The
+USB-Serial/JTAG resets the chip when RTS is set while DTR is clear. pyserial's
+default open asserts both lines one after the other, and Windows drops them
+again on close — each passes through that state. `open_without_reset()` in
+`napari_lsft/_galvo.py` (and the same three lines in `selftest.py` and
+`testfw.py`) sets `dtr = rts = False` *before* `open()`, so pyserial writes
+them disabled into the DCB and they never change. `connect()` asks for
+`/state_get` at once and waits out a boot only if that goes unanswered.
+Expected side effects: settings survive a reconnect, and two `galvoctl.py`
+calls back to back work. esptool still resets for flashing, by its own means.
+
+**2. The firmware parks the DAC before anything else (board side).**
+`app_main()` now builds the `SPIRenderer` first — its constructor ends with
+both axes at code 4068 — and only then starts `Serial`, reads NVS and applies
+the stored scan parameters. The two `printf`s in the constructor moved behind
+the park: with no host attached the USB console can hold a `printf`. What
+remains on a cold start is the ROM and bootloader, before any code runs.
+
+**What only hardware can close:** that last window on a cold 12 V start. If
+the MCP4822 really comes up in shutdown and the inverted stage turns that into
+~8 V, no code reaches it in time; the cure is a supply switch or relay for the
+drivers that the firmware enables after the park.
+
+**To measure** (24 V off throughout, scope on `+`/`−` of `GALVO SIG`, the
+middle pin is `+`; repeat on both headers):
+
+| # | Action | Expected | If not |
+|---|---|---|---|
+| a | `galvoctl.py status`, twice in a row | both answer at once, no boot banner, trace flat | the client still resets the board — compare with b |
+| b | open/close COM7 in a terminal that toggles DTR/RTS | reset visible on the console; trace flat | the soft reset disturbs the DAC — rule 3 is essential |
+| c | 12 V off, 1 s, 12 V on, trigger on the rising 12 V | step to ≈0 V within the boot; note height and length of any pulse first | pulse towards 8 V → drivers on a separate, firmware-enabled supply |
+| d | `{"SINGLE": false}` scan, then close the port with the client | scan keeps running after close | the close still resets the board |
+| e | hold X at 4068, then at 1571 (`galvoctl.py hold`), scope on the X input | a ramp of about 5 ms, no step | the speed limit is not in the flashed firmware |
+
+Step e checks the speed limit (section 7), not the switch-on behaviour.
+
+If a, b and d are flat and c shows no pulse beyond the noise, steps 3 and the
+"24 V off first" order can be relaxed to "12 V before 24 V". Record the
+readings here with the date, as for the 0 V measurement above.
 
 ### The serial port disappears when the board is handled
 
@@ -519,5 +640,6 @@ signal input (`+` against `−`), not at the coil.
 | Coil current | 700 mA average max (manual) |
 | Galvo temperature | switch off above 45 °C (manual) |
 | Scanner signal input | ±5 V differential, 200 kΩ — enforced in software by `SCANNER_INPUT_V` |
+| Scan speed | at most 64 codes (≈0.13 V) per DAC write and 500 codes/ms (≈1 V/ms): full 0…5 V travel ≥ 5 ms, a full-width sweep ≤ ≈100 Hz. Enforced on every DAC word by the firmware (`sendCodes()`, `SPIRenderer.h`) and mirrored in `_galvo.py`. Provisional — set without the scanner's datasheet; raise only against its large-signal bandwidth and RMS current. |
 | Driver supply | ±15 V nominal, running on ±12 V here |
 | Heatsink | the driver's black bracket must stay on — it is the TDA2030's heatsink |

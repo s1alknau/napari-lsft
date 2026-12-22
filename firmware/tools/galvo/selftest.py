@@ -67,8 +67,13 @@ class Board:
                  debug: bool = False):
         self.timeout = timeout
         self.debug = debug
-        self.ser = serial.Serial(port, baudrate, timeout=0.3)
-        time.sleep(2.5)                       # it reboots when the port opens
+        # DTR/RTS held low before opening: the S3 resets when RTS is set while
+        # DTR is clear, which pyserial's default open and close pass through.
+        self.ser = serial.Serial()
+        self.ser.port, self.ser.baudrate, self.ser.timeout = port, baudrate, 0.3
+        self.ser.dtr = False
+        self.ser.rts = False
+        self.ser.open()
         self.ser.reset_input_buffer()
         self.qid = 0
 

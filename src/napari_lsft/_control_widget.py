@@ -39,7 +39,9 @@ from qtpy.QtWidgets import (
 from ._acquire import acquire_stack
 from ._camera import make_frame_source
 from ._galvo import (DAC_FULL_CODE, DAC_MAX_WIDTH, DAC_SAFE_CENTER,
-                     DAC_SAFE_WIDTH, DAC_ZERO_CODE, GalvoNotAvailable,
+                     DAC_SAFE_WIDTH, DAC_ZERO_CODE, GALVO_MAX_JUMP_CODES,
+                     GALVO_MAX_SLEW_CODES_PER_MS, GalvoNotAvailable,
+                     min_dwell_us, sweep_hz,
                      GalvoScanner, code_to_volts)
 from ._hardware import ESP32Controller, ESP32NotAvailable
 from ._reconstruction import reconstruct_volume
@@ -298,16 +300,33 @@ class LSFTControlWidget(QWidget):
             "deliberately and watch the temperature -- full deflection "
             "is maximum coil current, held continuously.")
         form.addRow("Sheet width:", self.spin_sheet_width)
+        # Step and dwell together set how fast the mirror moves. Both are
+        # bounded by the speed limits in _galvo.py: the step can never exceed
+        # GALVO_MAX_JUMP_CODES, and the dwell's minimum follows the step so
+        # the sweep never exceeds GALVO_MAX_SLEW_CODES_PER_MS.
         self.spin_sheet_step = QSpinBox()
-        self.spin_sheet_step.setRange(1, 512); self.spin_sheet_step.setValue(8)
+        self.spin_sheet_step.setRange(1, GALVO_MAX_JUMP_CODES)
+        self.spin_sheet_step.setValue(8)
+        self.spin_sheet_step.setToolTip(
+            f"DAC codes per point, at most {GALVO_MAX_JUMP_CODES} "
+            f"(about {GALVO_MAX_JUMP_CODES * 2} mV).")
         form.addRow("Sweep step:", self.spin_sheet_step)
         self.spin_sheet_dwell = QSpinBox()
-        # 10 us runs the sweep near 900 Hz, the hardest the rig can be
-        # driven. 200 us is a few hundred Hz -- plenty for a sheet, and
-        # far gentler on the galvo.
-        self.spin_sheet_dwell.setRange(0, 10000)
+        # 200 us with the default 1 V width is at most a 40 Hz triangle -- plenty
+        # for a sheet, and gentle on the galvo.
+        self.spin_sheet_dwell.setRange(min_dwell_us(8), 10000)
         self.spin_sheet_dwell.setValue(200)
+        self.spin_sheet_dwell.setToolTip(
+            "Time per point. Its minimum follows the step, so the mirror "
+            f"never moves faster than about "
+            f"{GALVO_MAX_SLEW_CODES_PER_MS * 2 / 1000:.0f} V/ms.")
         form.addRow("Dwell (us):", self.spin_sheet_dwell)
+        self.lbl_sweep_hz = QLabel("")
+        form.addRow("Sweep rate:", self.lbl_sweep_hz)
+        self.spin_sheet_step.valueChanged.connect(self._update_sweep_limits)
+        self.spin_sheet_dwell.valueChanged.connect(self._update_sweep_limits)
+        self.spin_sheet_width.valueChanged.connect(self._update_sweep_limits)
+        self._update_sweep_limits()
         # Two scanners, one per axis, each on its own DAC output. One sweeps
         # to form the sheet; the other holds a position, which is what aims
         # the sheet. So the parked position is a real control now, not a
@@ -452,6 +471,15 @@ class LSFTControlWidget(QWidget):
         self._apply_sheet()
         self.lbl_galvo.setText(f"<b>Galvo:</b> {self.galvo.identify()}")
         self.grp_sheet.setEnabled(True)
+
+    def _update_sweep_limits(self, *_):
+        """Keep the dwell above the step's minimum and show the sweep rate."""
+        step = self.spin_sheet_step.value()
+        self.spin_sheet_dwell.setMinimum(min_dwell_us(step))
+        hz = sweep_hz(self.spin_sheet_width.value(), step,
+                      self.spin_sheet_dwell.value())
+        # An upper bound: the firmware's own time per point comes on top.
+        self.lbl_sweep_hz.setText(f"at most {hz:.0f} Hz (triangle)")
 
     def _sheet_kwargs(self) -> dict:
         return dict(
