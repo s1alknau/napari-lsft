@@ -5,6 +5,8 @@ Provides a Qt-based GUI for loading rotational light-sheet data,
 configuring reconstruction parameters, and visualizing the result.
 """
 
+import re
+import time
 import traceback
 from pathlib import Path
 from typing import Optional
@@ -13,7 +15,7 @@ import napari
 import numpy as np
 from napari.layers import Image
 from napari.utils.notifications import show_info
-from qtpy.QtCore import QThread, Signal, Qt
+from qtpy.QtCore import QThread, QTimer, Signal, Qt
 from qtpy.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -30,7 +32,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from ._reconstruction import reconstruct_volume, estimate_center_of_rotation
+from ._reconstruction import estimate_rotation_axis, gpu_name, reconstruct_volume
 
 
 # ---------------------------------------------------------------------------
@@ -40,7 +42,7 @@ from ._reconstruction import reconstruct_volume, estimate_center_of_rotation
 class ReconstructionWorker(QThread):
     """Run reconstruction in a background thread."""
 
-    progress = Signal(int, int)  # current, total
+    progress = Signal(int, int, str)  # current, total, step
     finished = Signal(np.ndarray)
     error = Signal(str)
 
@@ -60,8 +62,8 @@ class ReconstructionWorker(QThread):
         except Exception as e:
             self.error.emit(f"{e}\n{traceback.format_exc()}")
 
-    def _on_progress(self, current, total):
-        self.progress.emit(current, total)
+    def _on_progress(self, current, total, stage=""):
+        self.progress.emit(int(current), int(total), str(stage))
 
 
 # ---------------------------------------------------------------------------
@@ -128,7 +130,7 @@ class LSFTReconstructionWidget(QWidget):
 
         self.spin_angle_stop = QDoubleSpinBox()
         self.spin_angle_stop.setRange(0, 720)
-        self.spin_angle_stop.setValue(180.0)
+        self.spin_angle_stop.setValue(360.0)
         self.spin_angle_stop.setSuffix("°")
         form_geom.addRow("Angle stop:", self.spin_angle_stop)
 
@@ -139,9 +141,217 @@ class LSFTReconstructionWidget(QWidget):
         self.spin_center_offset.setSuffix(" px")
         form_geom.addRow("Center offset:", self.spin_center_offset)
 
-        self.chk_auto_center = QCheckBox("Auto-detect center of rotation")
+        self.spin_axis_tilt = QDoubleSpinBox()
+        self.spin_axis_tilt.setRange(-1.0, 1.0)
+        self.spin_axis_tilt.setDecimals(4)
+        self.spin_axis_tilt.setSingleStep(0.001)
+        self.spin_axis_tilt.setValue(0.0)
+        self.spin_axis_tilt.setSuffix(" px/row")
+        self.spin_axis_tilt.setToolTip(
+            "How far the axis moves sideways per detector row: the capillary "
+            "is not parallel to the pixel columns. Used when auto-detect is off.")
+        form_geom.addRow("Axis tilt:", self.spin_axis_tilt)
+
+        self.chk_auto_center = QCheckBox("Auto-detect axis position and tilt")
         self.chk_auto_center.setChecked(True)
+        self.chk_auto_center.setToolTip(
+            "Compares frames 180 deg apart (mirror images about the axis) band "
+            "by band along the capillary: gives the axis position to a "
+            "fraction of a pixel and its tilt. A full 360 deg scan has many "
+            "such pairs; a 180 deg scan has one (first and last frame).")
         form_geom.addRow(self.chk_auto_center)
+
+        self.chk_wobble = QCheckBox("Correct wobble (sample moving against the axis)")
+        self.chk_wobble.setChecked(True)
+        self.chk_wobble.setToolTip(
+            "Neighbouring frames show almost the same plane; under a perfect "
+            "rotation nothing in it moves sideways between them. The sideways "
+            "shift that is found anyway is the sample wobbling, and each frame "
+            "is shifted back. Movement across the sheet cannot be corrected.")
+        form_geom.addRow(self.chk_wobble)
+
+        self.chk_normalize = QCheckBox("Even out frame brightness (laser drift, bleaching)")
+        self.chk_normalize.setChecked(False)
+        self.chk_normalize.setToolTip(
+            "Scales each frame so the sample along the rotation axis -- the "
+            "same in every frame -- is equally bright. Skipped if there is "
+            "too little signal on the axis.")
+        form_geom.addRow(self.chk_normalize)
+
+        self.combo_method = QComboBox()
+        self.combo_method.addItem("Direct (fast)", "polar")
+        self.combo_method.addItem("Multi-view fusion (sharper, slow)", "fusion")
+        self.combo_method.setToolTip(
+            "Direct maps every frame as an infinitely thin section. Fusion "
+            "models the sheet thickness and combines all angles "
+            "(Richardson-Lucy): detail finer than the sheet, minutes to hours "
+            "per volume -- downsample first for a quick look.")
+        form_geom.addRow("Method:", self.combo_method)
+
+        self.spin_sheet_fwhm = QDoubleSpinBox()
+        self.spin_sheet_fwhm.setRange(0.0, 500.0)
+        self.spin_sheet_fwhm.setDecimals(1)
+        self.spin_sheet_fwhm.setValue(10.0)
+        self.spin_sheet_fwhm.setSuffix(" px")
+        self.spin_sheet_fwhm.setToolTip(
+            "Light-sheet thickness (FWHM) in camera pixels at full resolution: "
+            "sheet thickness in um / pixel size in the sample in um. "
+            "Used by multi-view fusion only.")
+        form_geom.addRow("Sheet FWHM:", self.spin_sheet_fwhm)
+
+        self.spin_fusion_iter = QSpinBox()
+        self.spin_fusion_iter.setRange(1, 200)
+        self.spin_fusion_iter.setValue(15)
+        self.spin_fusion_iter.setToolTip(
+            "Richardson-Lucy passes, each over 8 subsets of the angles. "
+            "15 is a good default; 25-40 is a little sharper in simulation "
+            "(correlation 0.858 -> 0.871) at 2-3x the time, e.g. overnight.")
+        form_geom.addRow("Fusion passes:", self.spin_fusion_iter)
+
+        self.spin_fusion_tv = QDoubleSpinBox()
+        self.spin_fusion_tv.setRange(0.0, 0.1)
+        self.spin_fusion_tv.setDecimals(3)
+        self.spin_fusion_tv.setSingleStep(0.002)
+        self.spin_fusion_tv.setValue(0.006)
+        self.spin_fusion_tv.setToolTip(
+            "Edge-preserving smoothing (total variation). Keeps noise from "
+            "growing over many passes while edges stay sharp. 0 = off; "
+            "0.004-0.01 worked best in simulation; too high flattens detail.")
+        form_geom.addRow("Fusion smoothing:", self.spin_fusion_tv)
+
+        self.chk_fusion_accel = QCheckBox("Accelerate fusion")
+        self.chk_fusion_accel.setChecked(False)
+        self.chk_fusion_accel.setToolTip(
+            "Extrapolates along the last update (Biggs-Andrews): faster, but "
+            "grainier in the simulation. Off by default.")
+        form_geom.addRow(self.chk_fusion_accel)
+
+        self.combo_device = QComboBox()
+        self.combo_device.addItem("GPU", "gpu")
+        self.combo_device.addItem("CPU", "cpu")
+        self._gpu_name = gpu_name()
+        if self._gpu_name:
+            self.combo_device.setItemText(0, f"GPU ({self._gpu_name})")
+            self.combo_device.setToolTip(
+                "Where the multi-view fusion runs. GPU: about 7 times faster "
+                "and models objective blur, tissue attenuation, sheet shape, "
+                "view refinement and Hessian smoothing. CPU: sheet thickness, "
+                "background and TV smoothing only.")
+        else:
+            self.combo_device.model().item(0).setEnabled(False)
+            self.combo_device.setCurrentIndex(1)
+            self.combo_device.setToolTip(
+                "No usable CUDA GPU (or CuPy not installed): the fusion runs on "
+                "the CPU, without the GPU-only parts of the model.")
+        form_geom.addRow("Fusion runs on:", self.combo_device)
+
+        # Detection optics and tissue loss in the fusion model (GPU only).
+        self.spin_det_blur = QDoubleSpinBox()
+        self.spin_det_blur.setRange(0.0, 10.0)
+        self.spin_det_blur.setDecimals(2)
+        self.spin_det_blur.setSingleStep(0.25)
+        self.spin_det_blur.setValue(0.0)
+        self.spin_det_blur.setSuffix(" px")
+        self.spin_det_blur.setToolTip(
+            "In-focus blur of the objective (Gaussian sigma) in detector pixels: "
+            "about 0.21 * wavelength / NA divided by the pixel size in the "
+            "sample. 0 = not modelled. GPU only.")
+        form_geom.addRow("Objective blur:", self.spin_det_blur)
+
+        self.spin_det_na = QDoubleSpinBox()
+        self.spin_det_na.setRange(0.0, 1.0)
+        self.spin_det_na.setDecimals(3)
+        self.spin_det_na.setSingleStep(0.01)
+        self.spin_det_na.setValue(0.0)
+        self.spin_det_na.setToolTip(
+            "NA of the objective. Sheet parts away from the focal plane are "
+            "blurred more (defocus); the fusion takes that out. 0 = not "
+            "modelled. GPU only.")
+        form_geom.addRow("Objective NA:", self.spin_det_na)
+
+        self.spin_atten = QDoubleSpinBox()
+        self.spin_atten.setRange(0.0, 20.0)
+        self.spin_atten.setDecimals(2)
+        self.spin_atten.setSingleStep(0.1)
+        self.spin_atten.setValue(0.0)
+        self.spin_atten.setSuffix(" /100 px")
+        self.spin_atten.setToolTip(
+            "Light lost in the tissue, per 100 detector pixels of path "
+            "(1 = the light drops to 37 % over 100 px). Both the sheet going in "
+            "and the fluorescence going out are corrected. 0 = off. GPU only.")
+        form_geom.addRow("Tissue attenuation:", self.spin_atten)
+
+        self.chk_sheet_high = QCheckBox("Sheet enters from the right of the image")
+        self.chk_sheet_high.setToolTip("Geometry for the attenuation correction.")
+        form_geom.addRow(self.chk_sheet_high)
+        self.chk_cam_flip = QCheckBox("Camera on the other side (attenuation)")
+        self.chk_cam_flip.setToolTip(
+            "Geometry for the attenuation correction: toggle if the correction "
+            "makes one side of the sample darker instead of evening it out.")
+        form_geom.addRow(self.chk_cam_flip)
+
+        self.chk_atten_auto = QCheckBox("Estimate attenuation from the data")
+        self.chk_atten_auto.setToolTip(
+            "Finds the tissue attenuation and its geometry with short test "
+            "fusions on the brightest part of the sample (a few minutes on "
+            "full-size data). Needs the background model to be reliable.")
+        form_geom.addRow(self.chk_atten_auto)
+
+        self.chk_background = QCheckBox("Remove camera offset and scattered light")
+        self.chk_background.setChecked(True)
+        self.chk_background.setToolTip(
+            "Takes off the camera offset and models a smooth background per "
+            "view (scattered light). In simulation the largest single gain.")
+        form_geom.addRow(self.chk_background)
+
+        self.chk_register = QCheckBox("Refine each view's position (wobble)")
+        self.chk_register.setChecked(True)
+        self.chk_register.setToolTip(
+            "Re-aligns every view against the current estimate a few times "
+            "during the fusion: corrects wobble and jitter. About 1.5x slower.")
+        form_geom.addRow(self.chk_register)
+
+        self.spin_rayleigh = QDoubleSpinBox()
+        self.spin_rayleigh.setRange(0.0, 100000.0)
+        self.spin_rayleigh.setDecimals(0)
+        self.spin_rayleigh.setValue(0.0)
+        self.spin_rayleigh.setSuffix(" px")
+        self.spin_rayleigh.setToolTip(
+            "Sheet shape measured with beads: distance from the thinnest point "
+            "at which the sheet is 1.41x thicker (Rayleigh length), in "
+            "detector pixels. 0 = same thickness everywhere.")
+        form_geom.addRow("Sheet Rayleigh length:", self.spin_rayleigh)
+
+        self.spin_waist = QDoubleSpinBox()
+        self.spin_waist.setRange(-100000.0, 100000.0)
+        self.spin_waist.setDecimals(0)
+        self.spin_waist.setValue(0.0)
+        self.spin_waist.setSuffix(" px")
+        self.spin_waist.setToolTip(
+            "Where the sheet is thinnest, in detector pixels from the rotation "
+            "axis along the image rows (positive = right).")
+        form_geom.addRow("Sheet waist position:", self.spin_waist)
+
+        self.combo_reg = QComboBox()
+        self.combo_reg.addItems(["tv", "hessian"])
+        self.combo_reg.setToolTip(
+            "Smoothing type. 'tv' kept cells sharpest in simulation; 'hessian' "
+            "avoids staircase edges but blurred small cells there.")
+        form_geom.addRow("Smoothing type:", self.combo_reg)
+
+        self.chk_reverse = QCheckBox("Reverse rotation direction")
+        self.chk_reverse.setChecked(False)
+        self.chk_reverse.setToolTip(
+            "If the stage turns the other way than assumed, the volume comes "
+            "out mirrored. Check once with an asymmetric sample.")
+        form_geom.addRow(self.chk_reverse)
+
+        self._gpu_only = [self.spin_det_blur, self.spin_det_na, self.spin_atten,
+                          self.chk_sheet_high, self.chk_cam_flip, self.chk_atten_auto,
+                          self.chk_register, self.spin_rayleigh, self.spin_waist,
+                          self.combo_reg]
+        self.combo_device.currentIndexChanged.connect(self._update_device_controls)
+        self._update_device_controls()
 
         layout.addWidget(grp_geom)
 
@@ -151,7 +361,10 @@ class LSFTReconstructionWidget(QWidget):
         grp_recon.setLayout(form_recon)
 
         self.spin_output_size = QSpinBox()
-        self.spin_output_size.setRange(32, 4096)
+        # 0 = auto (the detector width). The range used to start at 32, so
+        # "auto" could never be chosen and every slice came out 32 x 32.
+        self.spin_output_size.setRange(0, 4096)
+        self.spin_output_size.setSpecialValueText("auto")
         self.spin_output_size.setValue(0)
         self.spin_output_size.setSpecialValueText("auto")
         form_recon.addRow("Output size:", self.spin_output_size)
@@ -211,7 +424,17 @@ class LSFTReconstructionWidget(QWidget):
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setVisible(False)
+        self.progress_bar.setFormat("%p %")
         vbox_actions.addWidget(self.progress_bar)
+        self.progress_label = QLabel("")
+        self.progress_label.setWordWrap(True)
+        self.progress_label.setVisible(False)
+        vbox_actions.addWidget(self.progress_label)
+        # Ticks once a second so the elapsed time moves even during a long
+        # pass that reports nothing.
+        self._progress_timer = QTimer(self)
+        self._progress_timer.setInterval(1000)
+        self._progress_timer.timeout.connect(self._update_progress_label)
 
         layout.addWidget(grp_actions)
 
@@ -281,9 +504,12 @@ class LSFTReconstructionWidget(QWidget):
         data = self._get_input_data()
         if data is None:
             return
-        offset = estimate_center_of_rotation(data)
-        self.spin_center_offset.setValue(offset)
-        show_info(f"Estimated center offset: {offset:.1f} px")
+        ax = estimate_rotation_axis(data, self.spin_angle_start.value(),
+                                    self.spin_angle_stop.value())
+        self.spin_center_offset.setValue(ax["offset"])
+        self.spin_axis_tilt.setValue(ax["tilt"])
+        show_info(f"Axis offset {ax['offset']:+.2f} px, tilt "
+                  f"{ax['tilt']:+.4f} px/row ({ax['method']})")
 
     # ---- Reconstruction ----
 
@@ -312,10 +538,33 @@ class LSFTReconstructionWidget(QWidget):
             pre_filter_sigma=self.spin_pre_sigma.value(),
             post_filter_sigma=self.spin_post_sigma.value(),
             n_workers=self.spin_workers.value(),
+            axis_tilt=self.spin_axis_tilt.value(),
+            correct_wobble=self.chk_wobble.isChecked(),
+            normalize=self.chk_normalize.isChecked(),
+            reverse_rotation=self.chk_reverse.isChecked(),
+            method=self.combo_method.currentData(),
+            sheet_fwhm_px=self.spin_sheet_fwhm.value(),
+            fusion_iterations=self.spin_fusion_iter.value(),
+            fusion_subsets=8,
+            fusion_tv=self.spin_fusion_tv.value(),
+            fusion_accelerate=self.chk_fusion_accel.isChecked(),
+            use_gpu=self.combo_device.currentData(),
+            det_blur_px=self.spin_det_blur.value(),
+            det_na=self.spin_det_na.value(),
+            attenuation=("auto" if self.chk_atten_auto.isChecked()
+                         else self.spin_atten.value() / 100.0),
+            background=self.chk_background.isChecked(),
+            register_views=self.chk_register.isChecked(),
+            sheet_rayleigh=self.spin_rayleigh.value(),
+            sheet_waist=self.spin_waist.value(),
+            regularizer=self.combo_reg.currentText(),
+            sheet_from_high=self.chk_sheet_high.isChecked(),
+            camera_flip=self.chk_cam_flip.isChecked(),
         )
+        self._recon_info = {}
+        params["info"] = self._recon_info
 
-        self.progress_bar.setVisible(True)
-        self.progress_bar.setValue(0)
+        self._start_progress()
         self.btn_reconstruct.setEnabled(False)
 
         self._worker = ReconstructionWorker(data, params)
@@ -324,12 +573,76 @@ class LSFTReconstructionWidget(QWidget):
         self._worker.error.connect(self._on_error)
         self._worker.start()
 
-    def _on_progress(self, current, total):
-        self.progress_bar.setMaximum(total)
-        self.progress_bar.setValue(current)
+    def _update_device_controls(self, *_):
+        """Grey out the parts of the fusion model only the GPU path has."""
+        on_gpu = self.combo_device.currentData() == "gpu"
+        for w in self._gpu_only:
+            w.setEnabled(on_gpu)
+        if not on_gpu:
+            self.combo_reg.setCurrentText("tv")
+
+    @staticmethod
+    def _fmt_time(sec):
+        sec = int(round(sec))
+        if sec >= 3600:
+            return f"{sec // 3600} h {sec % 3600 // 60:02d} min"
+        if sec >= 60:
+            return f"{sec // 60} min {sec % 60:02d} s"
+        return f"{sec} s"
+
+    def _start_progress(self):
+        self._t_start = time.monotonic()
+        self._stage = "Starting"
+        self._stage_name = ""
+        self._stage_t0 = self._t_start
+        self._remaining = None
+        self.progress_bar.setMaximum(1000)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setVisible(True)
+        self.progress_label.setVisible(True)
+        self._update_progress_label()
+        self._progress_timer.start()
+
+    def _stop_progress(self):
+        self._progress_timer.stop()
+        self.progress_bar.setVisible(False)
+        self.progress_label.setVisible(False)
+
+    def _on_progress(self, current, total, stage=""):
+        if total <= 0:
+            return
+        self.progress_bar.setMaximum(1000)
+        self.progress_bar.setValue(int(round(1000 * current / total)))
+        now = time.monotonic()
+        if stage:
+            self._stage = stage
+        name = self._stage.split(":")[0]
+        if name != self._stage_name:
+            # New step: time it from here.
+            self._stage_name, self._stage_t0 = name, now
+            self._remaining = None
+        m = re.search(r"(\d+)/(\d+)$", stage)
+        if m:
+            cur, tot = int(m.group(1)), int(m.group(2))
+            dt = now - self._stage_t0
+            if cur > 0 and dt > 2:
+                self._remaining = dt * (tot - cur) / cur
+                self._remaining_at = now
+        self._update_progress_label()
+
+    def _update_progress_label(self):
+        now = time.monotonic()
+        text = f"{self._stage} \u2014 {self._fmt_time(now - self._t_start)} elapsed"
+        if self._remaining is not None:
+            left = max(self._remaining - (now - self._remaining_at), 0)
+            last = self._stage_name.startswith(("Multi-view fusion", "Direct reconstruction,"))
+            text += (f", about {self._fmt_time(left)} left" if last
+                     else f", this step about {self._fmt_time(left)} more")
+        self.progress_label.setText(text)
 
     def _on_finished(self, volume):
-        self.progress_bar.setVisible(False)
+        took = time.monotonic() - self._t_start
+        self._stop_progress()
         self.btn_reconstruct.setEnabled(True)
 
         # Add to viewer as 3D volume
@@ -344,13 +657,31 @@ class LSFTReconstructionWidget(QWidget):
         if self.viewer.dims.ndisplay != 3:
             self.viewer.dims.ndisplay = 3
 
+        info = getattr(self, "_recon_info", {}) or {}
+        extra = ""
+        if "axis_offset_px" in info:
+            extra = (f"; axis {info['axis_offset_px']:+.2f} px, tilt "
+                     f"{info['axis_tilt_px_per_row']:+.4f} px/row")
+        if info.get("method"):
+            extra += f"; {info['method']}"
+        if info.get("device"):
+            extra += f" on {info['device']}"
+        if isinstance(info.get("attenuation"), dict):
+            at = info["attenuation"]
+            extra += f"; attenuation estimated {at['mu'] * 100:.2f}/100 px"
+        if info.get("wobble"):
+            extra += f"; {info['wobble']}"
+        if info.get("normalize"):
+            extra += f"; {info['normalize']}"
+        extra += f"; took {self._fmt_time(took)}"
         show_info(
             f"Reconstruction complete: {volume.shape} "
             f"(X={volume.shape[0]}, Y={volume.shape[1]}, Z={volume.shape[2]})"
+            + extra
         )
 
     def _on_error(self, msg):
-        self.progress_bar.setVisible(False)
+        self._stop_progress()
         self.btn_reconstruct.setEnabled(True)
         show_info(f"Reconstruction error: {msg}")
 

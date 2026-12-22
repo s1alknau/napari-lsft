@@ -569,13 +569,15 @@ class LSFTControlWidget(QWidget):
         grp.setLayout(form)
 
         self.spin_nangles = QSpinBox()
-        self.spin_nangles.setRange(2, 100000); self.spin_nangles.setValue(180)
+        # A full turn by default: every plane is seen twice, which is what
+        # lets the reconstruction find the axis, its tilt and any wobble.
+        self.spin_nangles.setRange(2, 100000); self.spin_nangles.setValue(360)
         form.addRow("N angles:", self.spin_nangles)
         self.spin_astart = QDoubleSpinBox()
         self.spin_astart.setRange(-360, 360); self.spin_astart.setValue(0)
         form.addRow("Angle start:", self.spin_astart)
         self.spin_astop = QDoubleSpinBox()
-        self.spin_astop.setRange(0, 720); self.spin_astop.setValue(180)
+        self.spin_astop.setRange(0, 720); self.spin_astop.setValue(360)
         form.addRow("Angle stop:", self.spin_astop)
         self.spin_settle = QDoubleSpinBox()
         self.spin_settle.setRange(0, 5); self.spin_settle.setValue(0.05)
@@ -1021,12 +1023,18 @@ class LSFTControlWidget(QWidget):
 
         if self._reconstruct_after:
             show_info("Reconstructing 3D volume...")
+            info = {}
             volume = reconstruct_volume(
                 result,
                 angle_start=self._acq_params["angle_start"],
                 angle_stop=self._acq_params["angle_stop"],
                 auto_center=True,
+                correct_wobble=True,
+                info=info,
             )
+            show_info(f"Axis {info.get('axis_offset_px', 0):+.2f} px, tilt "
+                      f"{info.get('axis_tilt_px_per_row', 0):+.4f} px/row; "
+                      f"{info.get('wobble', '')}")
             self.viewer.add_image(volume, name="LSFT Reconstruction",
                                   rendering="mip", colormap="magma")
             if self.viewer.dims.ndisplay != 3:

@@ -21,76 +21,305 @@ Radon transform, since we measure direct optical sections, not projections).
 """
 
 import concurrent.futures
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 import numpy as np
-from scipy.ndimage import map_coordinates, median_filter, gaussian_filter
+from scipy.ndimage import gaussian_filter, gaussian_filter1d, map_coordinates
+from scipy.ndimage import shift as nd_shift
 
 
 # ---------------------------------------------------------------------------
-# Center of rotation estimation
+# Helpers
 # ---------------------------------------------------------------------------
+
+def _angles_rad(n_angles: int, angle_start: float, angle_stop: float) -> np.ndarray:
+    """Acquisition angles: ``n_angles`` steps from start, stop excluded."""
+    return np.linspace(np.radians(angle_start), np.radians(angle_stop),
+                       n_angles, endpoint=False)
+
+
+def _subpixel_peak(c: np.ndarray) -> Tuple[float, float]:
+    """Index and height of the maximum of ``c``, refined by a parabola."""
+    k = int(np.argmax(c))
+    if 0 < k < len(c) - 1:
+        a, b, d = c[k - 1], c[k], c[k + 1]
+        den = a - 2 * b + d
+        if den < 0:
+            return k + 0.5 * (a - d) / den, float(b)
+    return float(k), float(c[k])
+
+
+def _bands(n_x: int, n_bands: int):
+    """Split the rows into up to ``n_bands`` contiguous bands."""
+    n_bands = max(1, min(int(n_bands), n_x))
+    edges = np.linspace(0, n_x, n_bands + 1).round().astype(int)
+    return [(edges[i], edges[i + 1]) for i in range(n_bands)
+            if edges[i + 1] > edges[i]]
+
+
+def _opposite_pairs(angles: np.ndarray):
+    """Index pairs (i, j) whose angles differ by 180 deg, within tolerance.
+
+    A full turn gives about n/2 pairs. A half turn (0 to 180, end excluded)
+    gives one: the first frame and the last, 180 deg minus one step apart --
+    close enough to read the axis from.
+    """
+    n = len(angles)
+    if n < 2:
+        return []
+    step = abs(angles[1] - angles[0])
+    tol = max(1.5 * step, np.radians(0.5))
+    pairs = []
+    for i in range(n):
+        d = np.abs(((angles - angles[i] - np.pi) + np.pi) % (2 * np.pi) - np.pi)
+        j = int(np.argmin(d))
+        if j > i and d[j] <= tol:
+            pairs.append((i, j))
+    return pairs
+
+
+# ---------------------------------------------------------------------------
+# Rotation axis: position and tilt
+# ---------------------------------------------------------------------------
+
+def _refine_mirror_axis(prof: np.ndarray, pairs, coarse: float,
+                        span: float = 3.0, step: float = 0.1,
+                        max_pairs: int = 60) -> float:
+    """Axis position a minimising the mismatch between each profile and its
+    opposite partner mirrored about a, searched around ``coarse``."""
+    n_y = prof.shape[1]
+    y = np.arange(n_y, dtype=np.float64)
+    use = pairs if len(pairs) <= max_pairs else \
+        [pairs[k] for k in np.linspace(0, len(pairs) - 1, max_pairs).astype(int)]
+    cands = np.arange(coarse - span, coarse + span + 1e-9, step)
+    err = np.zeros(len(cands))
+    for n, a in enumerate(cands):
+        src = 2 * a - y
+        ok = (src >= 0) & (src <= n_y - 1)
+        if ok.sum() < n_y // 4:
+            err[n] = np.inf
+            continue
+        e = 0.0
+        for i, j in use:
+            m = np.interp(src[ok], y, prof[j])
+            e += np.mean((prof[i][ok] - m) ** 2)
+        err[n] = e
+    k = int(np.argmin(err))
+    if 0 < k < len(cands) - 1 and np.isfinite(err[k - 1:k + 2]).all():
+        a_, b_, d_ = err[k - 1], err[k], err[k + 1]
+        den = a_ - 2 * b_ + d_
+        if den > 0:
+            return float(cands[k] + 0.5 * step * (a_ - d_) / den)
+    return float(cands[k])
+
+
+def estimate_rotation_axis(
+    data: np.ndarray,
+    angle_start: float = 0.0,
+    angle_stop: float = 360.0,
+    n_bands: int = 16,
+    flatten_px: float = 3.0,
+) -> Dict[str, object]:
+    """Find where the rotation axis lies on the detector, row by row.
+
+    Two frames 180 deg apart show the same plane of the sample, mirrored
+    about the axis. Within a band of rows, the mirrored profile of one frame
+    is cross-correlated with the profile of the other; the shift that matches
+    them gives the axis position, to a fraction of a pixel. All opposite pairs
+    are summed, so noise and any wobble average out. Doing it in bands along
+    the axis gives a position per band, and a straight line through them gives
+    the axis offset and its tilt against the pixel columns.
+
+    In tissue that absorbs or scatters, opposite frames are *not* mirror
+    images in brightness: the sheet comes in from the same side of the
+    detector in both, so one frame shows the plane bright on the left, the
+    other bright on the right. Each profile is therefore divided by its own
+    smooth envelope (Gaussian, ``flatten_px``) first, so the structure is
+    matched and the slow brightness change is not (0 = off).
+
+    Returns a dict: ``offset`` (axis position minus ``n_y / 2``, pixels, at
+    the centre row), ``tilt`` (pixels per row), ``pairs`` (opposite pairs
+    used), ``bands`` (list of (row, position, weight)) and ``method``.
+    """
+    data = np.asarray(data, dtype=np.float32)
+    n_angles, n_x, n_y = data.shape
+    angles = _angles_rad(n_angles, angle_start, angle_stop)
+    pairs = _opposite_pairs(angles)
+    xc = (n_x - 1) / 2.0
+    if not pairs:
+        return {"offset": 0.0, "tilt": 0.0, "pairs": 0, "bands": [],
+                "method": "none: no frames 180 deg apart"}
+
+    results = []
+    for lo, hi in _bands(n_x, n_bands):
+        prof = data[:, lo:hi, :].mean(axis=1)            # (n_angles, n_y)
+        if flatten_px > 0:
+            from scipy.ndimage import gaussian_filter1d
+            env = gaussian_filter1d(prof, flatten_px, axis=1, mode="constant")
+            prof = prof / (env + 0.1 * max(float(prof.max()), 1e-12))
+        corr = np.zeros(2 * n_y - 1)
+        for i, j in pairs:
+            a = prof[i] - prof[i].mean()
+            r = prof[j][::-1] - prof[j].mean()
+            na, nr = np.linalg.norm(a), np.linalg.norm(r)
+            if na == 0 or nr == 0:
+                continue
+            # corr[lag + n_y - 1] = sum_y a(y) * r(y + lag)
+            corr += np.correlate(r, a, mode="full") / (na * nr)
+        corr /= len(pairs)
+        # Only lags that keep the axis in the middle half of the detector.
+        lags = np.arange(-(n_y - 1), n_y)
+        allowed = np.abs(lags) <= n_y // 2
+        c = np.where(allowed, corr, -np.inf)
+        k, height = _subpixel_peak(np.nan_to_num(c, neginf=-1e9))
+        s = k - (n_y - 1)                    # profile_i(y) = mirrored_j(y + s)
+        coarse = (n_y - 1 - s) / 2.0
+        # The correlation peak is biased towards zero lag for broad profiles
+        # (more overlap there), so refine by matching directly: the axis is
+        # where profile_i(y) == profile_j(2a - y) best, over the overlap.
+        axis = _refine_mirror_axis(prof, pairs, coarse)
+        results.append(((lo + hi - 1) / 2.0, axis, max(height, 0.0)))
+
+    rows = np.array([r[0] for r in results])
+    pos = np.array([r[1] for r in results])
+    w = np.array([r[2] for r in results])
+    good = w >= 0.3 * w.max() if w.max() > 0 else np.zeros_like(w, bool)
+    if good.sum() >= 3:
+        A = np.vstack([np.ones(good.sum()), rows[good] - xc]).T
+        W = np.sqrt(w[good])
+        coef, *_ = np.linalg.lstsq(A * W[:, None], pos[good] * W, rcond=None)
+        a0, tilt = float(coef[0]), float(coef[1])
+        method = f"{len(pairs)} opposite pair(s), {int(good.sum())} bands, line fit"
+    elif good.any():
+        a0, tilt = float(np.average(pos[good], weights=w[good])), 0.0
+        method = f"{len(pairs)} opposite pair(s), too few bands for a tilt"
+    else:
+        a0, tilt = n_y / 2.0, 0.0
+        method = "none: no correlation between opposite frames"
+    return {"offset": a0 - n_y / 2.0, "tilt": tilt, "pairs": len(pairs),
+            "bands": list(zip(rows.tolist(), pos.tolist(), w.tolist())),
+            "method": method}
+
 
 def estimate_center_of_rotation(
     data: np.ndarray,
     x_slice: Optional[int] = None,
+    angle_start: float = 0.0,
+    angle_stop: float = 180.0,
 ) -> float:
+    """Axis offset in pixels from the detector midpoint (at the centre row).
+
+    Kept for callers that want one number; see
+    :func:`estimate_rotation_axis` for the tilt as well. ``x_slice`` is
+    ignored -- the estimate now uses every row.
     """
-    Estimate the center of rotation (CoR) offset in detector pixels.
-
-    For a correctly centered rotation, the sinogram should be symmetric
-    about the detector midpoint. We find the shift that minimizes the
-    asymmetry between 0° and 180° projections.
-
-    Parameters
-    ----------
-    data : np.ndarray
-        Input array of shape (n_angles, n_x, n_y_lab).
-    x_slice : int, optional
-        X position to use for estimation. Defaults to middle.
-
-    Returns
-    -------
-    float
-        Center offset in pixels (positive = shift right).
-    """
-    n_angles, n_x, n_y = data.shape
-    if x_slice is None:
-        x_slice = n_x // 2
-
-    # Use the middle X slice
-    sinogram = data[:, x_slice, :]  # shape: (n_angles, n_y)
-
-    # Compare opposite angles (0° vs 180°)
-    half = n_angles // 2
-    mid_y = n_y // 2
-    max_shift = n_y // 4
-
-    best_shift = 0
-    best_error = np.inf
-
-    for shift in range(-max_shift, max_shift + 1):
-        error = 0.0
-        count = 0
-        for i in range(min(half, n_angles - half)):
-            proj_0 = sinogram[i, :]
-            proj_180 = sinogram[i + half, :]
-            # At 180° offset, the projection should be mirrored
-            proj_180_flip = proj_180[::-1]
-            rolled = np.roll(proj_180_flip, 2 * shift)
-            error += np.sum((proj_0 - rolled) ** 2)
-            count += 1
-        if count > 0:
-            error /= count
-        if error < best_error:
-            best_error = error
-            best_shift = shift
-
-    return float(best_shift)
+    return float(estimate_rotation_axis(data, angle_start, angle_stop)["offset"])
 
 
 # ---------------------------------------------------------------------------
-# Single-slice reconstruction (polar → Cartesian)
+# Wobble: the sample moving against the axis
+# ---------------------------------------------------------------------------
+
+def _frame_shift(f0: np.ndarray, f1: np.ndarray, max_lag: int) -> float:
+    """Shift s (pixels along y) such that f1(x, y) ~ f0(x, y - s).
+
+    Rows are high-pass filtered first (structure, not the broad outline,
+    carries the shift), then cross-correlated along y and summed over rows;
+    the peak is refined by a parabola.
+    """
+    def prep(f):
+        f = f - gaussian_filter1d(f, 5.0, axis=1)
+        return f - f.mean(axis=1, keepdims=True)
+    a, b = prep(f0), prep(f1)
+    n = a.shape[1]
+    A = np.fft.rfft(a, 2 * n, axis=1)
+    B = np.fft.rfft(b, 2 * n, axis=1)
+    cc = np.fft.irfft(np.conj(A) * B, 2 * n, axis=1).sum(axis=0)
+    lags = np.r_[np.arange(0, max_lag + 1), np.arange(-max_lag, 0)]
+    vals = cc[lags]
+    order = np.argsort(lags)
+    k, _ = _subpixel_peak(vals[order])
+    return float(lags[order][0] + k)
+
+
+def estimate_wobble(
+    data: np.ndarray,
+    angle_start: float,
+    angle_stop: float,
+    max_shift: Optional[int] = None,
+) -> Dict[str, object]:
+    """Per-frame in-plane shift of the sample against the rotation axis.
+
+    Neighbouring frames, one angular step apart, show almost the same plane.
+    Under a perfect rotation nothing in that plane moves sideways between
+    them -- structure at radius r stays at r, it only fades in and out as the
+    plane turns past it, an off-centre capillary included. So the sideways
+    shift between neighbours, found by cross-correlation, is the sample
+    moving against the axis. Summed up frame by frame it gives each frame's
+    displacement. Over a full turn the sum must come back to zero; what is
+    left over is drift of the estimate and is spread out linearly. The mean
+    is removed too -- that is the axis offset, found separately.
+
+    Only the in-plane part can be corrected: movement across the sheet
+    changes *which* plane is seen, and no shift brings that back.
+    """
+    data = np.asarray(data, dtype=np.float32)
+    n_angles, n_x, n_y = data.shape
+    if max_shift is None:
+        max_shift = max(3, n_y // 10)
+    steps = np.array([_frame_shift(data[i], data[i + 1], max_shift)
+                      for i in range(n_angles - 1)])
+    u = np.r_[0.0, np.cumsum(steps)]
+    span = abs(angle_stop - angle_start)
+    if abs(span - 360.0) < 1e-6 * max(1.0, span) or span >= 359.0:
+        # Closed loop: the step from the last frame back to the first is
+        # measured too, and the total must be zero.
+        close = _frame_shift(data[-1], data[0], max_shift)
+        miss = u[-1] + close
+        u = u - miss * np.arange(n_angles) / n_angles
+    else:
+        # Open scan: remove the straight-line trend (drift of the estimate).
+        t = np.arange(n_angles)
+        u = u - np.polyval(np.polyfit(t, u, 1), t)
+    u = u - u.mean()
+    u = np.clip(u, -0.1 * n_y, 0.1 * n_y)
+    rms = float(np.sqrt(np.mean(u ** 2)))
+    return {"shifts": u, "applied": True, "rms": rms,
+            "info": f"wobble rms {rms:.2f} px, peak {np.abs(u).max():.2f} px"}
+
+
+def normalize_intensity(
+    data: np.ndarray, offset: float, tilt: float, half_width: int = 3,
+) -> Tuple[np.ndarray, Dict[str, object]]:
+    """Even out laser drift and bleaching between frames.
+
+    The rotation axis itself lies in every section, so the pixels along it
+    show the same sample at every angle. Their brightness per frame is
+    scaled to the median over all frames. Skipped when there is too little
+    signal on the axis to trust (an empty capillary centre).
+    """
+    n_angles, n_x, n_y = data.shape
+    xc = (n_x - 1) / 2.0
+    vals = np.zeros(n_angles)
+    rows = np.arange(n_x)
+    centre = np.round(n_y / 2.0 + offset + tilt * (rows - xc)).astype(int)
+    for i in range(n_angles):
+        s = [data[i, x, max(0, c - half_width):min(n_y, c + half_width + 1)]
+             for x, c in zip(rows, centre)]
+        vals[i] = np.median(np.concatenate(s))
+    ref = float(np.median(vals))
+    top = float(np.percentile(data, 99))
+    if ref <= 0.02 * top or np.any(vals <= 0):
+        return data, {"applied": False,
+                      "info": "too little signal on the axis - not normalised"}
+    gain = np.clip(ref / vals, 0.5, 2.0)
+    return (data * gain[:, None, None]).astype(np.float32), {
+        "applied": True, "gain_range": (float(gain.min()), float(gain.max())),
+        "info": f"frame gains {gain.min():.2f}..{gain.max():.2f}"}
+
+
+# ---------------------------------------------------------------------------
+# Single-slice reconstruction (polar -> Cartesian)
 # ---------------------------------------------------------------------------
 
 def reconstruct_slice(
@@ -99,6 +328,7 @@ def reconstruct_slice(
     output_size: int,
     center_offset: float = 0.0,
     interpolation_order: int = 3,
+    reverse_rotation: bool = False,
 ) -> np.ndarray:
     """
     Reconstruct one YZ cross-section from its polar sampling.
@@ -109,74 +339,939 @@ def reconstruct_slice(
         2D array of shape (n_angles, n_y_lab). Each row is the detector
         readout at one rotation angle.
     angles : np.ndarray
-        Rotation angles in radians, shape (n_angles,).
+        Rotation angles in radians, shape (n_angles,), evenly spaced.
     output_size : int
-        Size of the output square image (output_size × output_size).
+        Size of the output square image (output_size x output_size).
     center_offset : float
-        Shift of rotation center relative to detector midpoint (in pixels).
+        Axis position relative to the detector midpoint (pixels).
     interpolation_order : int
         Spline interpolation order (1=linear, 3=cubic).
+    reverse_rotation : bool
+        The stage turns the other way than positive angles assume; without
+        this the cross-section comes out mirrored.
 
-    Returns
-    -------
-    np.ndarray
-        Reconstructed YZ cross-section of shape (output_size, output_size).
+    A full turn sees every point twice, at (theta, r) and (theta + 180, -r);
+    both are averaged. A half turn sees it once; the far side of each frame
+    supplies the other half of the plane. The angle axis is closed across the
+    seam (360 back to 0, or 180 onto the mirrored first frame) so no gap
+    opens there.
     """
     n_angles, n_y = sinogram.shape
     mid_y = n_y / 2.0 + center_offset
+    # Radius the detector actually covers on both sides of the axis.
+    r_max = max(1.0, min(mid_y, n_y - 1 - mid_y))
 
-    # Maximum radius we can reconstruct
-    r_max = min(mid_y, n_y - mid_y)
+    # Fixed pixel scale, centred on the axis: the output spans n_y detector
+    # pixels whatever the axis offset, so every slice of a volume has the
+    # same scale (an off-centre or tilted axis used to magnify some slices
+    # more than others). Points the detector did not cover come out as 0.
+    coords = (np.arange(output_size) - (output_size - 1) / 2.0) * (n_y / output_size)
+    ys_grid, zs_grid = np.meshgrid(coords, coords, indexing="ij")
+    r_grid = np.sqrt(ys_grid ** 2 + zs_grid ** 2)
+    # Positive angles turn the sample as SimulatedRig does (scipy's rotate
+    # in the (Y, Z) plane); checked by reconstructing its phantom.
+    z_sign = 1.0 if reverse_rotation else -1.0
+    theta_grid = np.arctan2(z_sign * zs_grid, ys_grid) % (2 * np.pi)
 
-    # Build output Cartesian grid centered at (0, 0)
-    coords = np.linspace(-r_max, r_max, output_size)
-    ys_grid, zs_grid = np.meshgrid(coords, coords, indexing="xy")
+    step = (angles[-1] - angles[0]) / (n_angles - 1) if n_angles > 1 else np.pi
+    span = step * n_angles
+    two_pi = 2 * np.pi
 
-    # Convert Cartesian → polar
-    r_grid = np.sqrt(ys_grid**2 + zs_grid**2)
-    theta_grid = np.arctan2(zs_grid, ys_grid)  # range [-π, π]
+    def lookup(sino, theta, r):
+        idx = ((theta - angles[0]) % two_pi) / step
+        pts = np.array([idx.ravel(), (r + mid_y).ravel()])
+        return map_coordinates(sino, pts, order=interpolation_order,
+                               mode="constant", cval=0.0).reshape(theta.shape)
 
-    # Ensure theta is in [0, 2π) for consistent lookup
-    theta_grid = theta_grid % (2 * np.pi)
-
-    # Map theta to sinogram angle index
-    # angles should cover [0, π) or [0, 2π)
-    angle_range = angles[-1] - angles[0] + (angles[1] - angles[0])
-
-    if angle_range < 1.5 * np.pi:
-        # 180° data: use symmetry. For theta in [π, 2π), map to
-        # theta - π with negated r
-        mask_upper = theta_grid >= np.pi
-        theta_lookup = theta_grid.copy()
-        r_lookup = r_grid.copy()
-        theta_lookup[mask_upper] -= np.pi
-        r_lookup[mask_upper] *= -1  # negative r = opposite side
-
-        # Map theta to angle index
-        angle_idx = (theta_lookup - angles[0]) / (angles[-1] - angles[0]) * (n_angles - 1)
-        # Map r to y_lab pixel index (r can be negative now)
-        y_idx = r_lookup + mid_y
+    if span > 1.5 * np.pi:
+        # Full turn: close the angle axis (row n == row 0) and average the two
+        # views of every point.
+        sino = sinogram
+        if abs(span - two_pi) < 0.5 * step:
+            sino = np.vstack([sinogram, sinogram[:1]])
+        recon = 0.5 * (lookup(sino, theta_grid, r_grid)
+                       + lookup(sino, theta_grid + np.pi, -r_grid))
     else:
-        # 360° data: direct lookup
-        angle_idx = (theta_grid - angles[0]) / (angles[-1] - angles[0]) * (n_angles - 1)
-        y_idx = r_grid + mid_y  # r is always positive here
+        # Half turn: theta beyond 180 is the same line seen from the other
+        # side. The row at exactly 180 is the first frame mirrored about the
+        # axis; append it so the seam interpolates instead of dropping to 0.
+        sino = sinogram
+        if abs(span - np.pi) < 0.5 * step:
+            y = np.arange(n_y)
+            mirrored = np.interp(2 * mid_y - y, y, sinogram[0], left=0, right=0)
+            sino = np.vstack([sinogram, mirrored[None, :]])
+        rel = (theta_grid - angles[0]) % two_pi
+        upper = rel >= np.pi
+        theta_l = np.where(upper, theta_grid - np.pi, theta_grid)
+        r_l = np.where(upper, -r_grid, r_grid)
+        recon = lookup(sino, theta_l, r_l)
 
-    # Mask outside valid radius
-    valid_mask = r_grid <= r_max
-
-    # Interpolate from sinogram
-    coords_interp = np.array([angle_idx.ravel(), y_idx.ravel()])
-    recon_flat = map_coordinates(
-        sinogram,
-        coords_interp,
-        order=interpolation_order,
-        mode="constant",
-        cval=0.0,
-    )
-    recon = recon_flat.reshape(output_size, output_size)
-    recon[~valid_mask] = 0.0
-
+    recon[r_grid > r_max] = 0.0
     return recon
+
+
+# ---------------------------------------------------------------------------
+# Multi-view fusion (sheet-aware Richardson-Lucy)
+# ---------------------------------------------------------------------------
+#
+# The polar reconstruction takes each frame as an infinitely thin section. A
+# real sheet has a thickness: every detector pixel sums the sample over a
+# Gaussian band across the sheet. In-plane the frame is sharp (the objective),
+# across the sheet it is blurred -- and the "across" direction turns with the
+# angle. Over a full set of angles every point is seen sharply in some
+# directions and blurred in others, so modelling the blur and inverting it
+# (Richardson-Lucy, ordered subsets) recovers detail finer than the sheet.
+
+def _scatter_bilinear(n: int, ii: np.ndarray, jj: np.ndarray, vals: np.ndarray) -> np.ndarray:
+    """Adjoint of bilinear sampling: spread vals onto an n x n grid."""
+    i0 = np.floor(ii).astype(np.int64); j0 = np.floor(jj).astype(np.int64)
+    fi = ii - i0; fj = jj - j0
+    out = np.zeros(n * n)
+    for di, dj, w in ((0, 0, (1 - fi) * (1 - fj)), (1, 0, fi * (1 - fj)),
+                      (0, 1, (1 - fi) * fj), (1, 1, fi * fj)):
+        a = i0 + di; b = j0 + dj
+        ok = (a >= 0) & (a < n) & (b >= 0) & (b < n)
+        out += np.bincount(a[ok] * n + b[ok], weights=(vals * w)[ok], minlength=n * n)
+    return out.reshape(n, n)
+
+
+def reconstruct_slice_fusion(
+    sinogram: np.ndarray,
+    angles: np.ndarray,
+    output_size: int,
+    center_offset: float = 0.0,
+    sheet_sigma_px: float = 1.0,
+    n_iter: int = 15,
+    n_subsets: int = 1,
+    reverse_rotation: bool = False,
+    init: Optional[np.ndarray] = None,
+    tv_weight: float = 0.0,
+    accelerate: bool = False,
+) -> np.ndarray:
+    """One YZ cross-section by multi-view fusion.
+
+    Forward model: frame(theta, y) = sum_s w(s) f(r d_theta + s n_theta), with
+    r = y - axis, d_theta the in-sheet direction, n_theta its normal and w a
+    Gaussian of ``sheet_sigma_px`` (detector pixels) -- the sheet profile.
+    Inverted by ordered-subset Richardson-Lucy, starting from ``init`` (the
+    polar reconstruction) or a flat image. Same output grid and orientation
+    as :func:`reconstruct_slice`.
+
+    ``tv_weight`` > 0 adds total-variation regularisation (RL-TV): it keeps
+    noise from growing over many passes while edges stay sharp.
+    ``accelerate`` extrapolates along the last update (Biggs-Andrews), so
+    fewer passes reach the same sharpness.
+    """
+    n_angles, n_y = sinogram.shape
+    N = int(output_size)
+    scale = n_y / N                       # detector pixels per output pixel
+    c = (N - 1) / 2.0
+    mid_y = n_y / 2.0 + center_offset
+    z_sign = 1.0 if reverse_rotation else -1.0
+    g = np.clip(np.asarray(sinogram, dtype=np.float64), 0, None)
+
+    sig = max(float(sheet_sigma_px), 0.0)
+    if sig < 0.3:
+        s = np.array([0.0]); w = np.array([1.0])
+    else:
+        half = int(np.ceil(3 * sig / scale))
+        s = np.arange(-half, half + 1) * scale
+        w = np.exp(-0.5 * (s / sig) ** 2); w /= w.sum()
+    r = np.arange(n_y) - mid_y
+
+    # Sample positions of every angle, as output-grid indices.
+    pts = []
+    for th in angles:
+        d = (np.cos(th), z_sign * np.sin(th))
+        nv = (-z_sign * np.sin(th), np.cos(th))
+        ys = r[:, None] * d[0] + s[None, :] * nv[0]
+        zs = r[:, None] * d[1] + s[None, :] * nv[1]
+        pts.append((ys / scale + c, zs / scale + c))
+
+    def forward(f, k):
+        ii, jj = pts[k]
+        v = map_coordinates(f, [ii.ravel(), jj.ravel()], order=1, mode="constant", cval=0.0)
+        return v.reshape(ii.shape) @ w
+
+    def adjoint(h, k):
+        ii, jj = pts[k]
+        vals = (h[:, None] * w[None, :]).ravel()
+        return _scatter_bilinear(N, ii.ravel(), jj.ravel(), vals)
+
+    if init is None:
+        f = np.full((N, N), max(g.mean(), 1e-6))
+    else:
+        f = np.clip(np.asarray(init, dtype=np.float64), 0, None)
+        f += 1e-3 * max(f.mean(), 1e-6)
+    subsets = [np.arange(k, n_angles, max(1, n_subsets)) for k in range(min(n_subsets, n_angles))]
+    norms = [sum(adjoint(np.ones(n_y), k) for k in sub) for sub in subsets]
+    eps = 1e-9
+    eps_g = max(float(g.max()) * 1e-6, eps)
+
+    def tv_div(u):
+        u = u / (u.mean() + eps)
+        gy = np.diff(u, axis=0, append=u[-1:]); gz = np.diff(u, axis=1, append=u[:, -1:])
+        m = np.sqrt(gy * gy + gz * gz + 1e-6)
+        py, pz = gy / m, gz / m
+        return (np.diff(py, axis=0, prepend=np.zeros_like(py[:1]))
+                + np.diff(pz, axis=1, prepend=np.zeros_like(pz[:, :1])))
+
+    f_prev = None; step_prev = None
+    for _ in range(int(n_iter)):
+        y = f
+        if accelerate and f_prev is not None and step_prev is not None:
+            step = f - f_prev
+            a = float(np.sum(step * step_prev) / (np.sum(step_prev * step_prev) + eps))
+            a = min(max(a, 0.0), 0.9)
+            y = np.clip(f + a * step, 0, None)
+            step_prev = step
+        elif accelerate and f_prev is not None:
+            step_prev = f - f_prev
+        for sub, nrm in zip(subsets, norms):
+            num = np.zeros((N, N))
+            for k in sub:
+                num += adjoint(g[k] / (forward(y, k) + eps_g), k)
+            den = nrm
+            if tv_weight > 0:
+                den = nrm * np.clip(1.0 - tv_weight * tv_div(y), 0.2, None)
+            upd = np.where(nrm > eps, num / np.maximum(den, eps), 1.0)
+            # Bounded steps: where the model predicts ~0 but the data is not,
+            # the ratio explodes (and acceleration can feed that back).
+            y = np.nan_to_num(y * np.clip(upd, 0.0, 5.0), nan=0.0, posinf=0.0)
+        f_prev = f
+        f = y
+    yy, zz = np.meshgrid((np.arange(N) - c) * scale, (np.arange(N) - c) * scale, indexing="ij")
+    f[np.hypot(yy, zz) > max(1.0, min(mid_y, n_y - 1 - mid_y))] = 0.0
+    return f.astype(np.float32)
+
+
+def reconstruct_volume_fusion(
+    data: np.ndarray,
+    angles: np.ndarray,
+    output_size: int,
+    offset: float,
+    tilt: float,
+    sheet_sigma_px: float,
+    init: np.ndarray,
+    n_iter: int = 60,
+    tv_weight: float = 0.006,
+    accelerate: bool = True,
+    reverse_rotation: bool = False,
+    n_workers: int = 4,
+    progress_callback=None,
+    use_gpu: str = "auto",
+    report: Optional[dict] = None,
+    n_subsets: int = 1,
+    det_blur_px: float = 0.0,
+    det_na: float = 0.0,
+    attenuation: float = 0.0,
+    sheet_from_high: bool = False,
+    camera_flip: bool = False,
+    sheet_rayleigh: float = 0.0,
+    sheet_waist: float = 0.0,
+    background: bool = False,
+    register_views: bool = False,
+    regularizer: str = "tv",
+    scatter: bool = False,
+    estimate_callback=None,
+) -> np.ndarray:
+    """Multi-view fusion of the whole volume at once.
+
+    Same forward model as :func:`reconstruct_slice_fusion`, but every pass
+    updates all slices together: the total-variation term is computed in 3D
+    (neighbouring slices pull each other into line instead of converging
+    separately, which left bright stripes) and the acceleration factor is one
+    number for the whole volume. The axis tilt is taken out first by shifting
+    each slice's sinogram onto the centre row's axis, so all slices share one
+    geometry.
+    """
+    data = np.asarray(data, dtype=np.float64)
+    n_angles, n_x, n_y = data.shape
+    N = int(output_size)
+    xc = (n_x - 1) / 2.0
+    # Common axis: shift every row so its axis sits where the centre row's is.
+    g = np.empty((n_x, n_angles, n_y))
+    for ix in range(n_x):
+        dx = tilt * (ix - xc)
+        sino = data[:, ix, :]
+        g[ix] = nd_shift(sino, (0.0, -dx), order=1, mode="nearest") if abs(dx) > 1e-3 else sino
+    if background:
+        # Camera offset: the darkest pixels of every frame.
+        off = np.percentile(g, 2, axis=(0, 2))
+        g = g - off[None, :, None]
+    g = np.clip(g, 0, None)
+
+    sc = (0.0, 0.0)
+    if scatter:
+        sc = estimate_scatter(g)
+        if report is not None:
+            report["scatter"] = sc
+
+    if attenuation == "auto":
+        cp_ = _import_cupy()
+        if cp_ is None:
+            attenuation = 0.0
+        else:
+            est = estimate_attenuation(
+                cp_, g, angles, N, offset, float(sheet_sigma_px), init,
+                reverse_rotation, det_blur_px, det_na, sheet_rayleigh, sheet_waist,
+                background, progress_callback=estimate_callback)
+            attenuation = est["mu"]; sheet_from_high = est["sheet_from_high"]
+            camera_flip = est["camera_flip"]
+            if report is not None:
+                report["attenuation"] = est
+
+    if progress_callback:
+        progress_callback(0, 1)
+    if use_gpu not in (False, "no", "off", "cpu"):
+        cp = _import_cupy()
+        if cp is not None:
+            try:
+                gstats = {}
+                res = _fusion_gpu(cp, g, angles, N, offset, float(sheet_sigma_px), init,
+                                  n_iter, tv_weight, accelerate, reverse_rotation,
+                                  progress_callback=progress_callback, n_subsets=n_subsets,
+                                  det_blur=det_blur_px, det_na=det_na, mu=attenuation,
+                                  sheet_from_high=sheet_from_high, camera_flip=camera_flip,
+                                  sheet_rayleigh=sheet_rayleigh, sheet_waist=sheet_waist,
+                                  background=background, register_views=register_views,
+                                  regularizer=regularizer, scatter=sc, stats=gstats)
+                if report is not None:
+                    report["device"] = "GPU (" + cp.cuda.runtime.getDeviceProperties(0)["name"].decode() + ")"
+
+                return res
+            except Exception as e:  # noqa: BLE001 - out of GPU memory etc.
+                if use_gpu in (True, "yes", "on", "gpu"):
+                    # Chosen explicitly: say so instead of a CPU run that
+                    # drops half the model and takes hours.
+                    raise RuntimeError(
+                        f"GPU fusion failed ({type(e).__name__}: {e}). "
+                        "Choose CPU to run without the GPU.") from e
+                if report is not None:
+                    report["device"] = f"CPU (GPU failed: {type(e).__name__})"
+        elif use_gpu in (True, "yes", "on", "gpu"):
+            raise RuntimeError("use_gpu requested but no usable CUDA GPU / CuPy")
+    if report is not None and "device" not in report:
+        report["device"] = "CPU"
+    if report is not None and (det_blur_px > 0 or det_na > 0 or attenuation > 0 or sheet_rayleigh > 0
+                               or register_views or regularizer != "tv"):
+        report["device"] += ("; objective, attenuation, sheet shape, registration and "
+                             "Hessian need the GPU, not modelled")
+    # The CPU path updates with all angles at once; give it the same number
+    # of updates the subsets would have made.
+    n_iter = int(n_iter) * max(1, int(n_subsets))
+
+    scale = n_y / N
+    c = (N - 1) / 2.0
+    mid_y = n_y / 2.0 + offset
+    z_sign = 1.0 if reverse_rotation else -1.0
+    sig = max(float(sheet_sigma_px), 0.0)
+    if sig < 0.3:
+        s = np.array([0.0]); w = np.array([1.0])
+    else:
+        half = int(np.ceil(3 * sig / scale))
+        s = np.arange(-half, half + 1) * scale
+        w = np.exp(-0.5 * (s / sig) ** 2); w /= w.sum()
+    r = np.arange(n_y) - mid_y
+    pts = []
+    for th in angles:
+        d = (np.cos(th), z_sign * np.sin(th)); nv = (-z_sign * np.sin(th), np.cos(th))
+        ii = (r[:, None] * d[0] + s[None, :] * nv[0]) / scale + c
+        jj = (r[:, None] * d[1] + s[None, :] * nv[1]) / scale + c
+        pts.append((ii.ravel(), jj.ravel(), ii.shape))
+    eps = 1e-9
+
+    def forward(f2, k):
+        ii, jj, sh = pts[k]
+        return map_coordinates(f2, [ii, jj], order=1, mode="constant", cval=0.0).reshape(sh) @ w
+
+    def adjoint(h, k):
+        ii, jj, _ = pts[k]
+        return _scatter_bilinear(N, ii, jj, (h[:, None] * w[None, :]).ravel())
+
+    nrm = sum(adjoint(np.ones(n_y), k) for k in range(n_angles))
+    gmax = max(float(g.max()) * 1e-6, eps)
+
+    def rl_factor(ix, vol):
+        f2 = vol[ix]; num = np.zeros((N, N))
+        for k in range(n_angles):
+            num += adjoint(g[ix, k] / (forward(f2, k) + gmax), k)
+        return ix, num
+
+    def tv_div3(u):
+        u = u / (u.mean() + eps)
+        gx = np.diff(u, axis=0, append=u[-1:]); gy = np.diff(u, axis=1, append=u[:, -1:])
+        gz = np.diff(u, axis=2, append=u[:, :, -1:])
+        m = np.sqrt(gx * gx + gy * gy + gz * gz + 1e-6)
+        px, py, pz = gx / m, gy / m, gz / m
+        return (np.diff(px, axis=0, prepend=np.zeros_like(px[:1]))
+                + np.diff(py, axis=1, prepend=np.zeros_like(py[:, :1]))
+                + np.diff(pz, axis=2, prepend=np.zeros_like(pz[:, :, :1])))
+
+    f = np.clip(np.asarray(init, dtype=np.float64), 0, None)
+    f += 1e-3 * max(f.mean(), eps)
+    f_prev = None; step_prev = None
+    num = np.zeros_like(f)
+    for it in range(int(n_iter)):
+        y = f
+        if accelerate and f_prev is not None:
+            step = f - f_prev
+            if step_prev is not None:
+                a = float(np.sum(step * step_prev) / (np.sum(step_prev * step_prev) + eps))
+                y = np.clip(f + min(max(a, 0.0), 0.7) * step, 0, None)
+            step_prev = step
+        with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as ex:
+            for ix, nm in ex.map(lambda i: rl_factor(i, y), range(n_x)):
+                num[ix] = nm
+        den = nrm[None, :, :]
+        if tv_weight > 0:
+            den = den * np.clip(1.0 - tv_weight * tv_div3(y), 0.2, None)
+        upd = np.where(nrm[None] > eps, num / np.maximum(den, eps), 1.0)
+        f_prev = f
+        f = np.nan_to_num(y * np.clip(upd, 0.0, 5.0), nan=0.0, posinf=0.0)
+        if progress_callback:
+            progress_callback(it + 1, int(n_iter))
+    yy, zz = np.meshgrid((np.arange(N) - c) * scale, (np.arange(N) - c) * scale, indexing="ij")
+    f[:, np.hypot(yy, zz) > max(1.0, min(mid_y, n_y - 1 - mid_y))] = 0.0
+    return f.astype(np.float32)
+
+
+class _Progress:
+    """One bar (0-1000) over the steps of a reconstruction, each named.
+
+    ``weights`` gives each step's rough share of the time. The callback gets
+    ``(value, 1000, text)``, or ``(value, 1000)`` if it takes two arguments.
+    """
+
+    def __init__(self, callback, weights):
+        self.cb = callback
+        total = float(sum(weights.values())) or 1.0
+        self.span = {}
+        acc = 0.0
+        for key, w in weights.items():
+            self.span[key] = (acc / total, w / total)
+            acc += w
+        self.three = False
+        if callback is not None:
+            import inspect
+            try:
+                inspect.signature(callback).bind(0, 1, "")
+                self.three = True
+            except (TypeError, ValueError):
+                self.three = False
+
+    def _send(self, value, text):
+        if self.cb is None:
+            return
+        value = int(round(min(max(value, 0.0), 1.0) * 1000))
+        if self.three:
+            self.cb(value, 1000, text)
+        else:
+            self.cb(value, 1000)
+
+    def step(self, key, label, announce=True):
+        """A ``(current, total)`` callback for one step.
+
+        With ``announce`` the step is shown at once; otherwise when it first
+        reports (``current`` 0 shows the name alone).
+        """
+        a, w = self.span.get(key, (0.0, 0.0))
+        if announce:
+            self._send(a, label)
+
+        def sub(cur, tot):
+            frac = min(max(cur / tot, 0.0), 1.0) if tot else 1.0
+            self._send(a + w * frac, f"{label}: {cur}/{tot}" if cur > 0 else label)
+        return sub
+
+    def done(self):
+        self._send(1.0, "Done")
+
+
+def gpu_name():
+    """Name of the CUDA GPU the fusion would use, or None if there is none."""
+    cp = _import_cupy()
+    if cp is None:
+        return None
+    try:
+        return cp.cuda.runtime.getDeviceProperties(0)["name"].decode()
+    except Exception:  # noqa: BLE001
+        return "CUDA GPU"
+
+
+def _import_cupy():
+    """CuPy, if a CUDA GPU can be used; else None.
+
+    CuPy looks for the CUDA libraries via CONDA_PREFIX, which is unset when
+    the environment's python is started directly (not ``conda activate``d).
+    """
+    import os
+    import sys
+    if not os.environ.get("CONDA_PREFIX") and os.path.isdir(os.path.join(sys.prefix, "conda-meta")):
+        os.environ["CONDA_PREFIX"] = sys.prefix
+    try:
+        import cupy as cp
+        cp.cuda.runtime.getDeviceCount()
+        cp.zeros(1).sum()
+        return cp
+    except Exception:  # noqa: BLE001 - no GPU, no driver, no cupy: use the CPU
+        return None
+
+
+def _fusion_gpu(cp, g, angles, N, offset, sigma, init, n_iter, tv_weight,
+                accelerate, reverse_rotation, slab=None, halo=4, progress_callback=None,
+                n_subsets=1, det_blur=0.0, det_na=0.0, mu=0.0,
+                sheet_from_high=False, camera_flip=False,
+                sheet_rayleigh=0.0, sheet_waist=0.0, background=False,
+                register_views=False, regularizer="tv", stats=None,
+                x_range=None, scatter=(0.0, 0.0), refine_every=4):
+    """GPU version of :func:`reconstruct_volume_fusion` (same model).
+
+    Works through the volume in slabs of ``slab`` slices so it fits a small
+    card; each slab carries ``halo`` extra slices on each side for the 3D
+    smoothing, which are dropped afterwards.
+
+    Optional, beyond the CPU model:
+
+    - detection blur: in-focus ``det_blur`` px plus defocus from ``det_na``
+      for sheet parts off the focal plane, in the image plane of every view;
+    - attenuation ``mu`` (1/px) along the sheet's path in and the
+      fluorescence's path out, inside the sample;
+    - the sheet's real shape: thinnest at ``sheet_waist`` (px from the axis,
+      along the detector rows), widening like a focused beam with Rayleigh
+      length ``sheet_rayleigh`` px (0 = the same everywhere), as measured
+      with beads;
+    - ``background``: a smooth background per view (scattered light; the
+      camera offset is taken off before), re-estimated from what the model
+      does not explain;
+    - ``register_views``: the position of every view (in the sheet and
+      across it) is refined against the current estimate a few times;
+    - ``scatter``: (strength, sigma px) of scattered light as part of the
+      image model: every view is its sharp image plus that fraction of it
+      blurred broadly (light scattered in the tissue on its way to the
+      camera), see :func:`estimate_scatter`; (0, 0) = off;
+    - ``regularizer``: "tv" (edges) or "hessian" (second derivatives:
+      keeps smooth ramps and small round objects, no staircase);
+    - ``stats``: dict, gets "residual" (relative squared misfit) and, with
+      registration, "shifts" (per view, px).
+    """
+    import cupyx
+    from cupyx.scipy.ndimage import gaussian_filter as gf
+    from cupyx.scipy.ndimage import map_coordinates as mc
+    sc_a, sc_s = float(scatter[0]), float(scatter[1])   # before scatter() below
+    n_x, n_angles, n_y = g.shape
+    scale = n_y / N; c0 = (N - 1) / 2.0
+    mid_y = n_y / 2.0 + offset
+    z_sign = 1.0 if reverse_rotation else -1.0
+    r = np.arange(n_y) - mid_y
+    # Sheet thickness per detector row (sigma), and the sample positions
+    # across it: one per output pixel.
+    sig_r = np.full(n_y, float(sigma))
+    if sheet_rayleigh > 0:
+        sig_r = sig_r * np.sqrt(1.0 + ((r - sheet_waist) / sheet_rayleigh) ** 2)
+    sig_max = float(sig_r[np.abs(r) <= c0 * scale].max()) if np.any(np.abs(r) <= c0 * scale) else float(sig_r.max())
+    if sig_max < 0.3:
+        s = np.array([0.0]); Wn = np.ones((n_y, 1))
+    else:
+        # One sample per output pixel across the sheet. Coarser sampling
+        # (sigma/2) was tried: 1.6x faster but it aliases fine structure
+        # (detail 0.68 -> 0.57 on the simulated polyp).
+        half = int(np.ceil(3 * sig_max / scale))
+        s = np.arange(-half, half + 1) * scale
+        Wn = np.exp(-0.5 * (s[None, :] / np.maximum(sig_r[:, None], 1e-3)) ** 2)
+        Wn /= Wn.sum(axis=1, keepdims=True)
+    K = len(s)
+    n_sub = max(1, min(int(n_subsets), n_angles))
+    # Detection blur per sheet sample: in focus det_blur, plus defocus (a
+    # disc of radius NA/n * |s|, sigma ~ radius / 2). Samples with nearly
+    # the same blur are grouped, so each group is one filter per view.
+    blur_groups = None
+    if det_blur > 0 or det_na > 0:
+        sig_s = np.sqrt(det_blur ** 2 + (det_na / 1.33 * np.abs(s) / 2.0) ** 2)
+        key = np.round(sig_s / 0.25) * 0.25
+        blur_groups = [(float(v), cp.asarray(np.nonzero(key == v)[0]))
+                       for v in np.unique(key)]
+        halo = max(halo, int(np.ceil(3 * sig_s.max())) + 2)
+    T = 0
+    if mu > 0:
+        M = int(np.ceil(c0 * 1.42)) + 1
+        T = 2 * M + 1
+    if slab is None:
+        # As many slices per slab as fit: ~24 volume-sized temporaries per
+        # slice (update, smoothing), the sample coordinates of one angle and,
+        # with attenuation, its factors for every angle, the normalisation
+        # per subset and the full rotated grid of one angle.
+        free, _ = cp.cuda.Device().mem_info
+        per_slice = 24 * N * N * 4 + 16 * n_y * K * 4
+        if mu > 0:
+            per_slice += n_y * K * n_angles * 2 + n_sub * N * N * 4 + 6 * n_y * T * 4
+        if background:
+            per_slice += n_angles * n_y * 4
+        slab = int(max(4, min(64, 0.8 * free / per_slice - 2 * halo)))
+    dirs = []
+    for th in angles:
+        dirs.append(((np.cos(th), z_sign * np.sin(th)), (-z_sign * np.sin(th), np.cos(th))))
+    rr = cp.asarray(r, dtype=cp.float32)[:, None]
+    ss = cp.asarray(s, dtype=cp.float32)[None, :]
+
+    def coords(k, dy=0.0, dz=0.0):
+        d, nv = dirs[k]
+        ii = ((rr + dy) * d[0] + (ss + dz) * nv[0]) / scale + c0
+        jj = ((rr + dy) * d[1] + (ss + dz) * nv[1]) / scale + c0
+        return ii.ravel(), jj.ravel()
+
+    W = cp.asarray(Wn, dtype=cp.float32)                      # (n_y, K)
+    eps = 1e-9
+    L = n_y * K
+
+    def scatter(nx, I, J, vals, out=None):
+        """Bilinear scatter-add (atomic) into out (nx, N, N)."""
+        if out is None:
+            out = cp.zeros((nx, N, N), dtype=cp.float32)
+        flat = out.ravel()
+        i0 = cp.floor(I).astype(cp.int64); j0 = cp.floor(J).astype(cp.int64)
+        fi = I - i0; fj = J - j0
+        X = cp.repeat(cp.arange(nx, dtype=cp.int64), L)
+        for di, dj, ww in ((0, 0, (1 - fi) * (1 - fj)), (1, 0, fi * (1 - fj)),
+                           (0, 1, (1 - fi) * fj), (1, 1, fi * fj)):
+            a = i0 + di; b = j0 + dj
+            ok = (a >= 0) & (a < N) & (b >= 0) & (b < N)
+            cupyx.scatter_add(flat, (X * N * N + a * N + b)[ok], (vals * ww)[ok].astype(cp.float32))
+        return out
+
+    subsets = [list(range(q, n_angles, n_sub)) for q in range(n_sub)]
+    if mu > 0:
+        tt = (np.arange(T) - (T - 1) // 2) * scale
+        grid = []
+        for d, nv in dirs:
+            grid.append(((r[:, None] * d[0] + tt[None, :] * nv[0]) / scale + c0,
+                         (r[:, None] * d[1] + tt[None, :] * nv[1]) / scale + c0))
+        s_idx = cp.asarray(np.round(s / scale).astype(np.int64) + (T - 1) // 2)
+        thr = 0.1 * float(np.percentile(init, 99.5))
+
+    def blur(a, sg):
+        return gf(a, sg, mode="constant") if sg > 0 else a
+
+    def forward(samp):
+        """(nx, n_y, K) sheet samples -> (nx, n_y) image."""
+        if blur_groups is None:
+            return (samp * W[None]).sum(axis=2)
+        out_ = None
+        for sg, idx in blur_groups:
+            part = blur((samp[:, :, idx] * W[None][:, :, idx]).sum(axis=2), sg)
+            out_ = part if out_ is None else out_ + part
+        return out_
+
+    def adjoint(ratio):
+        """(nx, n_y) image -> (nx, n_y, K) sheet sample weights."""
+        if blur_groups is None:
+            return ratio[:, :, None] * W[None]
+        vals = cp.empty(ratio.shape + (K,), dtype=cp.float32)
+        for sg, idx in blur_groups:
+            vals[:, :, idx] = blur(ratio, sg)[:, :, None] * W[None][:, :, idx]
+        return vals
+
+    def norm_2d(shifts):
+        out_ = []
+        for sub in subsets:
+            nr = cp.zeros((1, N, N), dtype=cp.float32)
+            for k in sub:
+                ii, jj = coords(k, *shifts[k])
+                scatter(1, ii, jj, W.ravel(), nr)
+            out_.append(nr)
+        return out_
+
+    def tv_grad(u):
+        """d/du of the total variation (of u scaled to mean 1)."""
+        u = u / (u.mean() + eps)
+        gx = cp.diff(u, axis=0, append=u[-1:]); gy = cp.diff(u, axis=1, append=u[:, -1:])
+        gz = cp.diff(u, axis=2, append=u[:, :, -1:])
+        m = cp.sqrt(gx * gx + gy * gy + gz * gz + 1e-6)
+        px, py, pz = gx / m, gy / m, gz / m
+        return -(cp.diff(px, axis=0, prepend=cp.zeros_like(px[:1]))
+                 + cp.diff(py, axis=1, prepend=cp.zeros_like(py[:, :1]))
+                 + cp.diff(pz, axis=2, prepend=cp.zeros_like(pz[:, :, :1])))
+
+    def hessian_grad(u):
+        """d/du of sum |Hessian| (Frobenius), u scaled to mean 1."""
+        u = u / (u.mean() + eps)
+        R = cp.roll
+        d2 = [R(u, -1, a) - 2 * u + R(u, 1, a) for a in range(3)]
+        mx = []
+        for a, b in ((0, 1), (0, 2), (1, 2)):
+            mx.append(R(R(u, -1, a), -1, b) - R(u, -1, a) - R(u, -1, b) + u)
+        m = cp.sqrt(sum(h * h for h in d2) + 2 * sum(h * h for h in mx) + 1e-6)
+        out_ = sum(R(h / m, -1, a) - 2 * (h / m) + R(h / m, 1, a) for a, h in enumerate(d2))
+        for (a, b), h in zip(((0, 1), (0, 2), (1, 2)), mx):
+            q = 2 * h / m
+            out_ = out_ + (R(R(q, 1, a), 1, b) - R(q, 1, a) - R(q, 1, b) + q)
+        return out_
+
+    reg = hessian_grad if regularizer == "hessian" else tv_grad
+    # Registration, background and scatter updates: after these passes.
+    n_iter = int(n_iter)
+    refine_at = set()
+    if register_views or background:
+        sched = [1, 3, 5] + list(range(5 + refine_every, n_iter, refine_every))
+        refine_at = {p for p in sched if p < n_iter - 1}
+
+    out = np.empty((n_x, N, N), dtype=np.float32)
+    lo, hi = (0, n_x) if x_range is None else x_range
+    starts = list(range(lo, hi, slab))
+    res_num = 0.0; res_den = 0.0
+    all_shifts = []
+    for si, x0 in enumerate(starts):
+        x1 = min(hi, x0 + slab); a0 = max(0, x0 - halo); a1 = min(n_x, x1 + halo)
+        nx = a1 - a0
+        gs = cp.asarray(np.clip(g[a0:a1], 0, None), dtype=cp.float32)
+        gmax = max(float(gs.max()) * 1e-6, eps)
+        f = cp.clip(cp.asarray(init[a0:a1], dtype=cp.float32), 0, None)
+        X = cp.repeat(cp.arange(nx, dtype=cp.float32), L)
+        shifts = [(0.0, 0.0)] * n_angles
+        bg = cp.zeros_like(gs) if background else None
+        att = None
+        slab_nrms = norm_2d(shifts)
+        if mu > 0:
+            # Attenuation factor of every sheet sample, every angle: the
+            # sample (where the polar result shows it, slightly smoothed) is
+            # resampled onto each view's grid of (row, depth), the paths
+            # summed up, and the factors kept at the sheet's samples.
+            mmap = (gf(f, 1.5) > thr).astype(cp.float32) * float(mu)
+            Xg = cp.repeat(cp.arange(nx, dtype=cp.float32), n_y * T)
+            att = []
+            for k in range(n_angles):
+                gi, gj = grid[k]
+                m = mc(mmap, cp.stack([Xg, cp.tile(cp.asarray(gi.ravel(), dtype=cp.float32), nx),
+                                       cp.tile(cp.asarray(gj.ravel(), dtype=cp.float32), nx)]),
+                       order=1, mode="constant", cval=0.0).reshape(nx, n_y, T)
+                pin = cp.cumsum(m[:, ::-1] if sheet_from_high else m, axis=1)
+                if sheet_from_high:
+                    pin = pin[:, ::-1]
+                if camera_flip:
+                    pout = cp.cumsum(m, axis=2) * scale
+                else:
+                    pout = cp.cumsum(m[:, :, ::-1], axis=2)[:, :, ::-1] * scale
+                path = pin + pout - m * (0.5 + 0.5 * scale)
+                att.append(cp.exp(-path[:, :, s_idx]).astype(cp.float16))
+                del m, pin, pout, path
+
+        def att_norms():
+            nr_ = [cp.zeros((nx, N, N), dtype=cp.float32) for _ in subsets]
+            for k in range(n_angles):
+                ii, jj = coords(k, *shifts[k])
+                scatter(nx, cp.tile(ii, nx), cp.tile(jj, nx),
+                        (att[k].astype(cp.float32) * W[None]).ravel(), nr_[k % n_sub])
+            return nr_
+
+        if att is not None:
+            slab_nrms = att_norms()
+
+        def project(y, k, dy=0.0, dz=0.0, with_scatter=True):
+            ii, jj = coords(k, dy, dz)
+            I = cp.tile(ii, nx); J = cp.tile(jj, nx)
+            samp = mc(y, cp.stack([X, I, J]), order=1, mode="constant", cval=0.0).reshape(nx, n_y, K)
+            if att is not None:
+                samp = samp * att[k]
+            img = forward(samp)
+            if with_scatter and sc_a > 0:
+                img = img + sc_a * gf(img, sc_s, mode="nearest")
+            return img, I, J
+
+        f += 1e-3 * max(float(f.mean()), eps)
+        f_prev = None; step_prev = None
+        for it in range(n_iter):
+            y = f
+            if accelerate and f_prev is not None:
+                step = f - f_prev
+                if step_prev is not None:
+                    a = float(cp.sum(step * step_prev) / (cp.sum(step_prev * step_prev) + eps))
+                    y = cp.clip(f + min(max(a, 0.0), 0.7) * step, 0, None)
+                step_prev = step
+            for sub, nrm in zip(subsets, slab_nrms):
+                num = cp.zeros_like(y)
+                for k in sub:
+                    fw, I, J = project(y, k, *shifts[k])
+                    if bg is not None:
+                        fw = fw + bg[:, k, :]
+                    ratio = gs[:, k, :] / (fw + gmax)
+                    if sc_a > 0:
+                        ratio = ratio + sc_a * gf(ratio, sc_s, mode="nearest")
+                    vals = adjoint(ratio)
+                    if att is not None:
+                        vals = vals * att[k]
+                    scatter(nx, I, J, vals.ravel(), num)
+                den = nrm
+                if tv_weight > 0:
+                    den = den * cp.clip(1.0 + tv_weight * reg(y), 0.2, None)
+                upd = cp.where(nrm > eps, num / cp.maximum(den, eps), 1.0)
+                y = cp.nan_to_num(y * cp.clip(upd, 0.0, 5.0), nan=0.0, posinf=0.0)
+            f_prev = f
+            f = y
+            if it in refine_at:
+                h = 0.5 * scale
+                new = list(shifts)
+                for k in range(n_angles):
+                    fw0, _, _ = project(f, k, *shifts[k])
+                    gk = gs[:, k, :]
+                    if bg is not None:
+                        # Scattered light: what the model leaves, smoothed.
+                        bg[:, k, :] = cp.clip(gf(gk - fw0, (2.0, 12.0), mode="nearest"), 0, None)
+                    if register_views:
+                        target = gk - (bg[:, k, :] if bg is not None else 0)
+
+                        def sse(p):
+                            return float(cp.sum((p - target) ** 2))
+                        dy0, dz0 = shifts[k]
+                        e0 = sse(fw0)
+                        step_ = []
+                        for ax in (0, 1):
+                            dd = (h, 0.0) if ax == 0 else (0.0, h)
+                            ep = sse(project(f, k, dy0 + dd[0], dz0 + dd[1])[0])
+                            em = sse(project(f, k, dy0 - dd[0], dz0 - dd[1])[0])
+                            den_ = ep - 2 * e0 + em
+                            step_.append(float(np.clip(0.5 * h * (em - ep) / den_, -h, h)) if den_ > 0 else 0.0)
+                        new[k] = (dy0 + step_[0], dz0 + step_[1])
+                if register_views:
+                    # A common shift of all views is the axis, not a wobble.
+                    mdy = float(np.mean([p[0] for p in new])); mdz = float(np.mean([p[1] for p in new]))
+                    shifts = [(p[0] - mdy, p[1] - mdz) for p in new]
+                    slab_nrms = att_norms() if att is not None else norm_2d(shifts)
+                    f_prev = None; step_prev = None
+            if progress_callback:
+                progress_callback(si * n_iter + it + 1, len(starts) * n_iter)
+        if stats is not None:
+            inner = slice(x0 - a0, x0 - a0 + (x1 - x0))
+            for k in range(n_angles):
+                fw, _, _ = project(f, k, *shifts[k])
+                if bg is not None:
+                    fw = fw + bg[:, k, :]
+                res_num += float(cp.sum((fw[inner] - gs[inner, k, :]) ** 2))
+                res_den += float(cp.sum(gs[inner, k, :] ** 2))
+        all_shifts.append(shifts)
+        out[x0:x1] = cp.asnumpy(f[x0 - a0:x0 - a0 + (x1 - x0)])
+        del gs, f, y, num, att, slab_nrms, bg
+        cp.get_default_memory_pool().free_all_blocks()
+    if stats is not None:
+        stats["residual"] = res_num / max(res_den, 1e-30)
+
+        stats["shifts"] = all_shifts
+    if x_range is not None:
+        return out[lo:hi]
+    yy, zz = np.meshgrid((np.arange(N) - c0) * scale, (np.arange(N) - c0) * scale, indexing="ij")
+    out[:, np.hypot(yy, zz) > max(1.0, min(mid_y, n_y - 1 - mid_y))] = 0.0
+    return out
+
+
+def estimate_scatter(g, thr=0.3, n_views=30):
+    """Scattered light in the frames: (strength, sigma px).
+
+    Next to the sample a frame should be dark; what is there (above the
+    camera offset, which must be off already) is light scattered out of the
+    sample. Over the pixels more than 3 px away from it, the frame is fitted
+    as ``strength * blur(sample part of the frame, sigma) + constant`` for a
+    range of widths; the best width and its strength are returned. In
+    simulation (15 %, sigma 12 px) this gave 13 %, 12 px.
+
+    ``g`` is ``(n_x, n_angles, n_y)``.
+    """
+    from scipy.ndimage import binary_dilation, gaussian_filter
+    n_x, n_angles, n_y = g.shape
+    views = np.linspace(0, n_angles - 1, min(n_views, n_angles)).astype(int)
+    cands = [n_y * q for q in (0.03, 0.05, 0.08, 0.12, 0.17, 0.25)]
+    rss = []; strength = []
+    prep = []
+    for k in views:
+        img = np.asarray(g[:, k, :], dtype=np.float64)
+        sm = gaussian_filter(img, 1.5)
+        ins = sm > thr * np.percentile(sm, 99.5)
+        out = ~binary_dilation(ins, iterations=3)
+        if out.sum() > 20:
+            prep.append((img, ins, out))
+    if not prep:
+        return (0.0, 0.0)
+    for sg in cands:
+        AtA = np.zeros((2, 2)); Atb = np.zeros(2); btb = 0.0
+        for img, ins, out in prep:
+            B = gaussian_filter(img * ins, sg, mode="constant")[out]; b = img[out]
+            A = np.vstack([B, np.ones_like(B)]).T
+            AtA += A.T @ A; Atb += A.T @ b; btb += b @ b
+        coef = np.linalg.lstsq(AtA, Atb, rcond=None)[0]
+        rss.append(btb - 2 * coef @ Atb + coef @ AtA @ coef); strength.append(coef[0])
+    k = int(np.argmin(rss))
+    if strength[k] <= 0.01:
+        return (0.0, 0.0)
+    return (float(min(strength[k], 2.0)), float(cands[k]))
+
+
+def estimate_attenuation(cp, g, angles, N, offset, sigma, init, reverse_rotation,
+                         det_blur=0.0, det_na=0.0, sheet_rayleigh=0.0, sheet_waist=0.0,
+                         background=False, n_slices=12, n_passes=6, max_angles=90,
+                         progress_callback=None):
+    """Tissue attenuation (1/px) and its geometry from the data.
+
+    Short fusions of a thin slab through the brightest part of the sample,
+    with at most ``max_angles`` evenly spread views, for a range of
+    attenuations: the one the data fit best wins. Light lost in the tissue
+    makes a view darker on the side away from the sheet and the camera; no
+    sample without attenuation can explain that in every view at once, so
+    the misfit has a clear minimum. The two geometry switches are then
+    tried at that value.
+
+    Returns a dict: ``mu``, ``sheet_from_high``, ``camera_flip`` and
+    ``table`` (tried settings and their relative misfit).
+    """
+    n_x, n_angles, n_y = g.shape
+    prof = g.sum(axis=(1, 2))
+    n_s = min(n_slices, n_x)
+    xc = int(np.argmax(np.convolve(prof, np.ones(n_s), mode="valid"))) if n_x > n_s else 0
+    xr = (xc, xc + n_s)
+    step = max(1, int(np.ceil(n_angles / max_angles)))
+    sel = np.arange(0, n_angles, step)
+    gg = g[:, sel, :]; aa = np.asarray(angles)[sel]
+    table = []
+    grid = [0.0, 0.01, 0.02, 0.03, 0.045, 0.065, 0.09]
+    n_runs = [len(grid) + 3]  # grows if a geometry switch wins
+    if progress_callback:
+        progress_callback(0, n_runs[0])
+
+    def misfit(mu, high, flip):
+        st = {}
+        _fusion_gpu(cp, gg, aa, N, offset, sigma, init, n_passes, 0.006, False,
+                    reverse_rotation, n_subsets=3, det_blur=det_blur, det_na=det_na,
+                    mu=mu, sheet_from_high=high, camera_flip=flip,
+                    sheet_rayleigh=sheet_rayleigh, sheet_waist=sheet_waist,
+                    background=background, stats=st, x_range=xr, slab=n_s)
+        table.append((mu, high, flip, st["residual"]))
+        if progress_callback:
+            progress_callback(len(table), n_runs[0])
+        return st["residual"]
+
+    errs = [misfit(m, False, False) for m in grid]
+    k = int(np.argmin(errs))
+    high = flip = False
+    if grid[k] > 0:
+        best = errs[k]
+        for h_, f_ in ((True, False), (False, True), (True, True)):
+            e = misfit(grid[k], h_, f_)
+            if e < best * 0.995:
+                best, high, flip = e, h_, f_
+        if (high, flip) != (False, False):
+            n_runs[0] += len(grid) - 1
+            errs = [misfit(m, high, flip) if m != grid[k] else best for m in grid]
+            k = int(np.argmin(errs))
+    else:
+        n_runs[0] = len(grid)
+    if progress_callback:
+        progress_callback(n_runs[0], n_runs[0])
+    mu = grid[k]
+    if 0 < k < len(grid) - 1:
+        # Parabola through the three best points (uneven grid).
+        x = np.array(grid[k - 1:k + 2]); y = np.array(errs[k - 1:k + 2])
+        A = np.vstack([x ** 2, x, np.ones(3)]).T
+        a2, a1, _ = np.linalg.solve(A, y)
+        if a2 > 0:
+            mu = float(np.clip(-a1 / (2 * a2), x[0], x[2]))
+    return {"mu": float(mu), "sheet_from_high": high, "camera_flip": flip, "table": table}
 
 
 # ---------------------------------------------------------------------------
@@ -196,6 +1291,29 @@ def reconstruct_volume(
     post_filter_sigma: float = 0.0,
     n_workers: int = 4,
     progress_callback=None,
+    axis_tilt: float = 0.0,
+    correct_wobble: bool = False,
+    normalize: bool = False,
+    reverse_rotation: bool = False,
+    method: str = "polar",
+    sheet_fwhm_px: float = 0.0,
+    fusion_iterations: int = 15,
+    fusion_subsets: int = 8,
+    fusion_tv: float = 0.006,
+    fusion_accelerate: bool = False,
+    use_gpu: str = "auto",
+    det_blur_px: float = 0.0,
+    det_na: float = 0.0,
+    attenuation: float = 0.0,
+    sheet_from_high: bool = False,
+    camera_flip: bool = False,
+    sheet_rayleigh: float = 0.0,
+    sheet_waist: float = 0.0,
+    background: bool = False,
+    register_views: bool = False,
+    regularizer: str = "tv",
+    scatter: bool = False,
+    info: Optional[dict] = None,
 ) -> np.ndarray:
     """
     Reconstruct 3D volume from rotational light-sheet data.
@@ -204,14 +1322,95 @@ def reconstruct_volume(
     ----------
     data : np.ndarray
         Input data of shape (n_angles, n_x, n_y_lab).
-    angle_start : float
-        Start angle in degrees.
-    angle_stop : float
-        Stop angle in degrees (exclusive of last step).
+    angle_start, angle_stop : float
+        Scan range in degrees, stop excluded. A full turn (360) is better
+        than a half: every point is seen twice, the axis can be found from
+        many opposite pairs, and the wobble estimate has more to work with.
     center_offset : float
-        Manual center offset in pixels.
+        Manual axis offset in pixels (used when ``auto_center`` is off).
     auto_center : bool
-        If True, estimate center of rotation automatically.
+        Find the axis offset *and tilt* from the data
+        (:func:`estimate_rotation_axis`).
+    axis_tilt : float
+        Manual axis tilt, pixels per row (used when ``auto_center`` is off).
+    correct_wobble : bool
+        Shift each frame to cancel the sample's movement against the axis,
+        found from the sample outline (:func:`estimate_wobble`).
+    normalize : bool
+        Even out frame brightness using the axis line
+        (:func:`normalize_intensity`).
+    reverse_rotation : bool
+        The stage turns the other way than positive angles assume. Wrong here
+        mirrors the volume -- check once with an asymmetric sample.
+    method : "polar" or "fusion"
+        "polar" (fast) maps each frame as an infinitely thin section.
+        "fusion" models the sheet thickness and combines all angles
+        (:func:`reconstruct_slice_fusion`, Richardson-Lucy, started from the
+        polar result): sharper than the sheet, much slower.
+    sheet_fwhm_px : float
+        Sheet thickness (FWHM) in detector pixels, for "fusion": thickness in
+        um divided by the pixel size in the sample in um.
+    fusion_iterations, fusion_subsets : int
+        Richardson-Lucy passes and ordered subsets per pass.
+        Defaults 15 passes x 8 subsets. On the simulated polyp with all
+        disturbances (correlation / detail): 15 x 2 0.848 / 0.28, 15 x 4
+        0.855 / 0.34, 15 x 8 0.858 / 0.38 in the same time; 25 x 8 0.865,
+        40 x 8 0.871 at 1.6x and 2.5x the time. Subsets cost almost nothing,
+        passes cost time. At full resolution (1000 x 1000 x 1000, 360 angles)
+        15 passes are roughly 2-3 h on a 4 GB RTX A500 with background and
+        view registration on.
+    det_blur_px, det_na : float
+        Detection optics in the fusion model (GPU only): in-focus blur of the
+        objective (Gaussian sigma, detector px) and its NA. With an NA, parts
+        of the sheet away from the focal plane are blurred more (defocus,
+        blur sigma ~ NA/1.33 * distance / 2). 0 = not modelled.
+    attenuation : float
+        Loss of light in the tissue per detector pixel of path (1/px; GPU
+        only). Both the sheet's way into the sample and the fluorescence's
+        way out to the camera are attenuated inside the sample (found from
+        the polar result). 0 = not modelled.
+    sheet_from_high, camera_flip : bool
+        Geometry for the attenuation: the sheet enters from the high-index
+        side of the detector rows; the camera is on the other side of the
+        sheet than assumed. Try them if attenuation makes things worse.
+        ``attenuation="auto"`` estimates the value and these two switches
+        from the data (:func:`estimate_attenuation`).
+    sheet_rayleigh, sheet_waist : float
+        The sheet's shape as measured with beads: thinnest (``sheet_fwhm_px``)
+        at ``sheet_waist`` px from the axis along the detector rows, widening
+        like a focused beam with Rayleigh length ``sheet_rayleigh`` px
+        (0 = the same thickness everywhere). GPU only.
+    background : bool
+        Take off the camera offset (darkest pixels of each frame) and model
+        a smooth background per view (scattered light).
+    register_views : bool
+        Refine every view's position (in the sheet and across it) against
+        the estimate during the fusion: corrects wobble and jitter the
+        outline-based estimate misses. GPU only.
+    scatter : bool
+        Scattered light as part of the image model: a broadly blurred copy
+        of each view, strength and width estimated from the light next to
+        the sample (:func:`estimate_scatter`; ``info["scatter"]``). Use
+        with ``background``. GPU only.
+    regularizer : "tv" or "hessian"
+        Smoothing in the fusion: total variation or Hessian (keeps small
+        round objects and ramps, no staircase). GPU only for "hessian".
+    use_gpu : "auto", "gpu" or "cpu"
+        Run the fusion on a CUDA GPU (CuPy) when one is usable; "auto" falls
+        back to the CPU. ``info["device"]`` says which was used.
+    fusion_tv, fusion_accelerate
+        Total-variation weight and Biggs-Andrews acceleration. On the
+        simulated polyp (sheet FWHM 14 px) detail agreement went 0.33 polar,
+        0.69 plain RL (20 passes), 0.82 accelerated RL-TV (60 passes, TV
+        0.006), 0.83 RL-TV with 150 passes at 2.5 times the time -- per slice,
+        exact axis. Over the whole volume, fused jointly in 3D (the default):
+        correlation 0.961 and detail 0.70 without acceleration, 0.961 / 0.65
+        with it (grainier); slice-by-slice RL-TV with acceleration left bright
+        stripes (detail 0.57). Hence acceleration is off by default. Checked on
+        simulated point beads (sheet FWHM 14 px): the blur across the sheet
+        drops from ~10 px (polar) to ~4.7 px after 15 passes and ~4 px after
+        30. Subsets > 1 converge faster but amplify noise; keep 1 unless
+        speed matters more.
     output_size : int, optional
         Output YZ slice size. Defaults to n_y_lab.
     downsample : float
@@ -226,6 +1425,9 @@ def reconstruct_volume(
         Number of parallel threads.
     progress_callback : callable, optional
         Called with (current_slice, total_slices) for progress reporting.
+    info : dict, optional
+        Filled with what was found and done: axis offset and tilt, the
+        wobble and normalisation reports.
 
     Returns
     -------
@@ -249,11 +1451,11 @@ def reconstruct_volume(
             f"a single frame or a reconstructed volume, pick the rotational "
             f"stack layer instead."
         )
+    report = info if info is not None else {}
 
     # Downsample if requested
     if downsample < 1.0:
         from skimage.transform import rescale
-        # Downsample spatial dimensions only
         data_ds = np.zeros(
             (n_angles, int(n_x * downsample), int(n_y * downsample)),
             dtype=np.float32,
@@ -265,49 +1467,109 @@ def reconstruct_volume(
         data = data_ds
         n_angles, n_x, n_y = data.shape
         center_offset *= downsample
+    else:
+        data = data.copy()
 
-    # Rotation angles
-    angles = np.linspace(
-        np.radians(angle_start),
-        np.radians(angle_stop),
-        n_angles,
-        endpoint=False,
-    )
+    angles = _angles_rad(n_angles, angle_start, angle_stop)
 
-    # Auto-center
+    fusion = str(method).lower().startswith("fus")
+    weights = {}
     if auto_center:
-        estimated = estimate_center_of_rotation(data)
-        center_offset += estimated
+        weights["axis"] = 1.0
+    if correct_wobble:
+        weights["wobble"] = 2.0
+    if normalize:
+        weights["normalize"] = 0.5
+    weights["polar"] = 5.0 if fusion else 95.0
+    if fusion and attenuation == "auto" and use_gpu not in (False, "no", "off", "cpu"):
+        weights["attenuation"] = 15.0
+    if fusion:
+        weights["fusion"] = 75.0
+    prog = _Progress(progress_callback, weights)
+
+    # Axis: offset and tilt.
+    offset, tilt = float(center_offset), float(axis_tilt)
+    if auto_center:
+        prog.step("axis", "Finding the rotation axis")
+        ax = estimate_rotation_axis(data, angle_start, angle_stop)
+        offset, tilt = float(ax["offset"]), float(ax["tilt"])
+        report["axis_method"] = ax["method"]
+
+    # Wobble, then the axis once more on the corrected frames.
+    if correct_wobble:
+        prog.step("wobble", "Measuring wobble")
+        wob = estimate_wobble(data, angle_start, angle_stop)
+        report["wobble"] = wob["info"]
+        if wob["applied"]:
+            for i, s in enumerate(wob["shifts"]):
+                if abs(s) > 1e-3:
+                    data[i] = nd_shift(data[i], (0.0, -s), order=1, mode="nearest")
+            report["wobble_shifts_px"] = wob["shifts"]
+            if auto_center:
+                ax = estimate_rotation_axis(data, angle_start, angle_stop)
+                offset, tilt = float(ax["offset"]), float(ax["tilt"])
+                report["axis_method"] = ax["method"] + " (after wobble)"
+
+    if normalize:
+        prog.step("normalize", "Evening out brightness")
+        data, nrm = normalize_intensity(data, offset, tilt)
+        report["normalize"] = nrm["info"]
+
+    report["axis_offset_px"] = offset
+    report["axis_tilt_px_per_row"] = tilt
 
     if output_size is None:
         output_size = n_y
 
     # Pre-filter sinograms
     if pre_filter_sigma > 0:
-        for i in range(n_x):
-            for a in range(n_angles):
-                data[a, i, :] = gaussian_filter(
-                    data[a, i, :], sigma=pre_filter_sigma
-                )
+        data = gaussian_filter1d(data, pre_filter_sigma, axis=2)
 
-    # Reconstruct each X slice in parallel
+    # Reconstruct each X slice in parallel, each with its own axis position.
     volume = np.zeros((n_x, output_size, output_size), dtype=np.float32)
+    xc = (n_x - 1) / 2.0
+
+    sheet_sigma = float(sheet_fwhm_px) * (downsample if downsample < 1.0 else 1.0) / 2.3548
+    report["method"] = (f"fusion, sheet FWHM {float(sheet_fwhm_px):.1f} px, {fusion_iterations} passes, "
+                        f"TV {fusion_tv:g}{', accelerated' if fusion_accelerate else ''}") if fusion else "polar"
 
     def _recon_one(ix):
         sinogram = data[:, ix, :]  # shape: (n_angles, n_y)
-        return ix, reconstruct_slice(
-            sinogram, angles, output_size, center_offset, interpolation_order
-        )
+        off = offset + tilt * (ix - xc)
+        sl = reconstruct_slice(sinogram, angles, output_size, off,
+                               interpolation_order, reverse_rotation)
+        return ix, sl
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=n_workers) as executor:
         futures = {executor.submit(_recon_one, ix): ix for ix in range(n_x)}
         done = 0
+        polar_cb = prog.step("polar", "Direct reconstruction" + (" (start for fusion)" if fusion else "")
+                             + ", slice")
         for future in concurrent.futures.as_completed(futures):
             ix, recon = future.result()
             volume[ix] = recon
             done += 1
-            if progress_callback:
-                progress_callback(done, n_x)
+            if polar_cb:
+                polar_cb(done, n_x)
+
+    if fusion:
+        # All slices together (3D smoothing, one acceleration factor), the
+        # polar volume as the starting point.
+        volume = reconstruct_volume_fusion(
+            data, angles, output_size, offset, tilt, sheet_sigma, volume,
+            n_iter=fusion_iterations, tv_weight=fusion_tv,
+            accelerate=fusion_accelerate, reverse_rotation=reverse_rotation,
+            n_workers=n_workers,
+            progress_callback=prog.step("fusion", "Multi-view fusion, step", announce=False),
+            estimate_callback=(prog.step("attenuation", "Estimating tissue attenuation, test",
+                                         announce=False)
+                               if "attenuation" in weights else None),
+            use_gpu=use_gpu, report=report, n_subsets=fusion_subsets,
+            det_blur_px=det_blur_px, det_na=det_na, attenuation=attenuation,
+            sheet_from_high=sheet_from_high, camera_flip=camera_flip,
+            sheet_rayleigh=sheet_rayleigh, sheet_waist=sheet_waist,
+            background=background, register_views=register_views,
+            regularizer=regularizer, scatter=scatter)
 
     # Post-filter
     if post_filter_sigma > 0:
@@ -318,4 +1580,5 @@ def reconstruct_volume(
     if vmax > vmin:
         volume = np.clip((volume - vmin) / (vmax - vmin), 0, 1)
 
+    prog.done()
     return volume
