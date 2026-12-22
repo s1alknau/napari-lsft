@@ -27,10 +27,10 @@ class SaveCard(QGroupBox):
                 name, lambda _=False, args=(name, pattern, write): self.save(*args)))
 
     def _volume_layer(self):
-        for layer in self.viewer.layers:
-            if "LSFT" in layer.name or "Reconstruction" in layer.name:
-                return layer
-        return None
+        """The selected reconstruction, else the newest one."""
+        found = [layer for layer in self.viewer.layers if "Reconstruction" in layer.name]
+        active = self.viewer.layers.selection.active
+        return active if active in found else found[-1] if found else None
 
     def save(self, name, pattern, write):
         layer = self._volume_layer()
@@ -39,4 +39,4 @@ class SaveCard(QGroupBox):
             return
         path, _ = QFileDialog.getSaveFileName(self, f"Save {name}", "", pattern)
         if path:
-            show_info(f"Saved to {write(path, layer.data, {})[0]}")
+            show_info(f"Saved {layer.name} to {write(path, layer.data, {})[0]}")

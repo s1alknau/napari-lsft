@@ -180,6 +180,25 @@ def test_reconstruction_panel(recon, viewer, messages, until, tmp_path, monkeypa
         assert np.allclose(f["reconstruction"], vol)
 
 
+def test_the_volume_is_saved_not_the_raw_stack(recon, viewer, messages, tmp_path,
+                                               monkeypatch):
+    import tifffile
+    from qtpy.QtWidgets import QFileDialog
+    path = tmp_path / "v.tif"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(path), ""))
+    viewer.add_image(np.zeros((3, 4, 4)), name="LSFT raw stack")
+    press(recon.save, "TIFF")
+    assert "No reconstruction" in messages[-1] and not path.exists()
+    first = viewer.add_image(np.full((3, 4, 4), 1.0), name="LSFT Reconstruction")
+    viewer.add_image(np.full((3, 4, 4), 2.0), name="LSFT Reconstruction")
+    viewer.layers.selection.clear()
+    press(recon.save, "TIFF")
+    assert tifffile.imread(path).max() == 2  # the newest
+    viewer.layers.selection.active = first
+    press(recon.save, "TIFF")
+    assert tifffile.imread(path).max() == 1  # the chosen one
+
+
 def test_fusion_settings_show_when_chosen(recon):
     assert recon.method.details_card.isHidden()
     pick(recon.method.combo_method, "fusion")
