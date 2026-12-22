@@ -49,6 +49,7 @@ from ._galvo import (DAC_CODE_MAX, DAC_CODE_MIN, DAC_FULL_CODE,
                      whole_sweeps)
 from ._hardware import ESP32Controller, ESP32NotAvailable
 from ._reconstruction import display_limits, reconstruct_volume
+from ._stage_panel import StagePanel
 from ._style import (Collapsible, build_panel, button, finish_panel, form_widget,
                      label, set_role, status_text)
 from ._tooltips import slow_tooltips
@@ -185,6 +186,7 @@ class LSFTControlWidget(QWidget):
         self._build_ui()
         app = QApplication.instance()
         if app is not None:  # a running thread must not outlive napari
+            app.aboutToQuit.connect(self.stage_panel.shutdown)
             app.aboutToQuit.connect(self._close_camera)
         slow_tooltips(self)
 
@@ -201,6 +203,8 @@ class LSFTControlWidget(QWidget):
         layout.addWidget(self._illumination_group())
         layout.addWidget(self._sheet_group())
         layout.addWidget(self._rotation_group())
+        self.stage_panel = StagePanel(self)
+        layout.addWidget(Collapsible("Stage and focus", self.stage_panel))
         layout.addWidget(self._acquisition_group())
         layout.addStretch()
 
@@ -867,6 +871,8 @@ class LSFTControlWidget(QWidget):
         then the port closes.
         """
         self._all_lasers_off()
+        if self.stage_panel.uses_board(self.controller):
+            self.stage_panel.disconnect_stage()  # its motors hang on this board
         if self.controller is not None:
             try:
                 self.controller.close()
@@ -936,7 +942,8 @@ class LSFTControlWidget(QWidget):
         if not on:
             self._stop_live()
             return
-        if self.source is None or (self._worker is not None and self._worker.isRunning()):
+        if (self.source is None or self.stage_panel.busy_with_camera
+                or (self._worker is not None and self._worker.isRunning())):
             self._stop_live()
             return
         self.btn_live.setText("Stop live")
@@ -977,6 +984,9 @@ class LSFTControlWidget(QWidget):
         if self._worker is not None and self._worker.isRunning():
             show_info("A scan is running - the camera stays connected.")
             return
+        if self.stage_panel.busy:
+            show_info("The stage is moving - press Stop first.")
+            return
         self._stop_live()
         self._close_camera()
         if self.controller is self.source and self.source is not None:
@@ -1016,6 +1026,7 @@ class LSFTControlWidget(QWidget):
         if hasattr(self.source, "describe"):
             detail = self.source.describe()
         self.lbl_cam.setText(status_text("ok", "Connected", detail))
+        self.stage_panel.couple_simulation()
 
         if kind != "simulated":
             return
@@ -1218,6 +1229,9 @@ class LSFTControlWidget(QWidget):
         if self._worker is not None and self._worker.isRunning():
             show_info("Acquisition already running.")
             return
+        if self.stage_panel.busy:
+            show_info("The stage is still moving.")
+            return
         if not self._laser_lines_on():
             show_info("No laser line is on - the stack would be dark. "
                       "Switch at least one on in Illumination.")
@@ -1257,6 +1271,7 @@ class LSFTControlWidget(QWidget):
         self.progress_bar.setMaximum(params["n_angles"])
         self.progress_bar.setValue(0)
         self.btn_acquire.setEnabled(False)
+        self.stage_panel.set_locked(True)
 
         controller = self.controller
         if (self.combo_source.currentData() == "simulated"
@@ -1269,6 +1284,7 @@ class LSFTControlWidget(QWidget):
         self._worker.start()
 
     def _after_acquisition(self):
+        self.stage_panel.set_locked(False)
         # With auto light sheet the acquisition switched the sweep off again.
         if self._acq_params.get("auto_galvo") and self.galvo is not None:
             self._set_sheet_state("rest")

@@ -145,6 +145,8 @@ class SimulatedRig(FrameSource):
         self._dtype = np.dtype(dtype)
         self._rng = np.random.default_rng(seed + 1)
         self.position = {"X": 0.0, "Y": 0.0, "Z": 0.0}
+        #: A SimulatedStage that shifts and defocuses the images.
+        self.stage = None
 
     # ---- FrameSource ----
     def open(self) -> "SimulatedRig":
@@ -220,6 +222,14 @@ class SimulatedRig(FrameSource):
             frame = map_coordinates(
                 frame, [np.broadcast_to(xs, (n_x, n_y)), ys - sh],
                 order=1, mode="constant", cval=0.0)
+
+        if self.stage is not None:  # 10 um per pixel, 1 px blur per 10 um
+            from scipy.ndimage import gaussian_filter
+            at = self.stage.position()
+            frame = shift(frame, (at["X"] / 10.0, at["Y"] / 10.0), order=1,
+                          mode="constant")
+            frame = gaussian_filter(
+                frame, abs(at["Z"] - self.stage.focus_um) / 10.0, mode="constant")
 
         if self._haze > 0:
             from scipy.ndimage import gaussian_filter

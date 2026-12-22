@@ -127,3 +127,23 @@ a scan at the same point of the light-sheet sweep, and the exposure is set to
 whole sweeps. It needs the current galvo firmware and a cable, see
 [firmware/PINOUT.md](firmware/PINOUT.md) under "Camera trigger". Tested in
 simulation only.
+
+## Motorised stage and focus
+
+**Stage and focus** in the control panel moves XY and Z in micrometres, stores
+positions and finds the focus. ImSwitch is not needed. Tested in simulation
+only, not yet on a real stage.
+
+| Drive | What it needs |
+|---|---|
+| **Zeiss (Micro-Manager)** | A motorised stage or focus, Micro-Manager with a working configuration (`.cfg`; adapter `ZeissCAN29` for an Axio Observer) and `pip install pymmcore` in napari's environment. The device interface version of `pymmcore` has to match Micro-Manager's (*Help > About*). Close ZEN and Micro-Manager first. |
+| **UC2 motors** | Step/direction drivers on the X, Y, Z axes of the LSFT board or of a separate UC2 board, and the travel per step. On the LSFT board the axes are off: set them to `AXIS_KIND_STEPDIR` in `firmware/src/config.h` and flash it. |
+| **Simulated** | Nothing. With the simulated camera the image moves and blurs too. |
+
+- Before connecting, retract the objective or set **Limits** so that Z cannot
+  reach the chamber. The limits are counted from the position at connection;
+  moves beyond them are refused.
+- Try the first moves with small steps and check direction and distance.
+- The stage is locked during a scan.
+- **Find focus** needs camera and light. It moves the objective, not the light
+  sheet: aim the sheet at the capillary first.

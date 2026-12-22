@@ -260,9 +260,10 @@ class ESP32Controller:
 
     def move_xyz(self, x=0, y=0, z=0, speed=(10000, 10000, 10000),
                  is_absolute=False, blocking=True):
-        """Optional translation stage move (X/Y/Z)."""
-        self.client.motor.move_xyz(
-            value=(x, y, z), speed=speed,
+        """Translation in motor steps (X/Y/Z); see :mod:`._stage` for one in
+        micrometres with limits."""
+        self.client.motor.move_xyza(
+            steps=(0, x, y, z), speed=(0, *speed),
             is_absolute=is_absolute, is_blocking=blocking,
         )
 
