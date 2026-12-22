@@ -67,6 +67,36 @@ def test_scan_reconstructs():
     return right, mirrored
 
 
+def test_wobble_is_not_shape():
+    """Samples beside the axis or bent must not be taken for a wobble."""
+    from napari_lsft._reconstruction import estimate_wobble
+    from napari_lsft._simulate import SimulatedRig
+    rig, st = rig_on_stage()
+    for name in ("Polyp", "Larva"):
+        st.move_to(**rig.landmarks[name], Z=30)
+        rig.zero_rotation()
+        frames = [rig.get_frame()]
+        for _ in range(119):
+            rig.rotate(3)
+            frames.append(rig.get_frame())
+        frames = np.stack(frames)
+        for n, stop in ((120, 360), (60, 180)):
+            w = estimate_wobble(frames[:n], 0, stop)
+            assert w["applied"] and w["rms"] < 0.4, (name, stop, w["rms"])
+        assert not estimate_wobble(frames[:30], 0, 90)["applied"]
+
+    # A real one is still found.
+    rig = SimulatedRig(wobble=2.0)
+    rig.laser_on(255)
+    frames, truth = [], []
+    for i in range(180):
+        frames.append(rig.get_frame())
+        truth.append(rig.wobble_at(2 * i)[0])
+        rig.rotate(2)
+    err = estimate_wobble(np.stack(frames), 0, 360)["shifts"] - truth
+    assert np.std(truth) > 1.3 and np.std(err) < 0.3, np.std(err)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

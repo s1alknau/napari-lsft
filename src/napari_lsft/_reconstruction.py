@@ -220,26 +220,40 @@ def estimate_center_of_rotation(
 # Wobble: the sample moving against the axis
 # ---------------------------------------------------------------------------
 
-def _frame_shift(f0: np.ndarray, f1: np.ndarray, max_lag: int) -> float:
-    """Shift s (pixels along y) such that f1(x, y) ~ f0(x, y - s).
+def _neighbour_shifts(f: np.ndarray, max_lag: int, closed: bool):
+    """Shift along y from each frame of ``f`` to the next (with ``closed``
+    also from the last to the first), and how alike they are (0 to 1).
 
     Rows are high-pass filtered first (structure, not the broad outline,
     carries the shift), then cross-correlated along y and summed over rows;
     the peak is refined by a parabola.
     """
-    def prep(f):
-        f = f - gaussian_filter1d(f, 5.0, axis=1)
-        return f - f.mean(axis=1, keepdims=True)
-    a, b = prep(f0), prep(f1)
-    n = a.shape[1]
-    A = np.fft.rfft(a, 2 * n, axis=1)
-    B = np.fft.rfft(b, 2 * n, axis=1)
-    cc = np.fft.irfft(np.conj(A) * B, 2 * n, axis=1).sum(axis=0)
-    lags = np.r_[np.arange(0, max_lag + 1), np.arange(-max_lag, 0)]
-    vals = cc[lags]
-    order = np.argsort(lags)
-    k, _ = _subpixel_peak(vals[order])
-    return float(lags[order][0] + k)
+    lags = np.arange(-max_lag, max_lag + 1)
+    n = f.shape[2]
+
+    def prep(a):
+        a = a - gaussian_filter1d(a, 5.0, axis=1)
+        a = a - a.mean(axis=1, keepdims=True)
+        return np.fft.rfft(a, 2 * n, axis=1), float(np.sum(a * a))
+
+    first = previous = prep(f[0])
+    shifts, alike = [], []
+    for i in range(1, len(f) + int(closed)):
+        this = prep(f[i]) if i < len(f) else first
+        cc = np.fft.irfft((np.conj(previous[0]) * this[0]).sum(axis=0), 2 * n)[lags]
+        k, height = _subpixel_peak(cc)
+        shifts.append(k - max_lag)
+        alike.append(height / max(np.sqrt(previous[1] * this[1]), 1e-12))
+        previous = this
+    return np.array(shifts), np.array(alike)
+
+
+def _weighted_median(values: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """Median over the first axis, with one weight per row."""
+    order = np.argsort(values, axis=0)
+    w = np.cumsum(weights[order], axis=0)
+    k = np.argmax(w >= 0.5 * w[-1], axis=0)
+    return np.take_along_axis(values, np.take_along_axis(order, k[None], 0), 0)[0]
 
 
 def estimate_wobble(
@@ -247,42 +261,58 @@ def estimate_wobble(
     angle_start: float,
     angle_stop: float,
     max_shift: Optional[int] = None,
+    n_bands: int = 11,
 ) -> Dict[str, object]:
     """Per-frame in-plane shift of the sample against the rotation axis.
 
     Neighbouring frames, one angular step apart, show almost the same plane.
-    Under a perfect rotation nothing in that plane moves sideways between
-    them -- structure at radius r stays at r, it only fades in and out as the
-    plane turns past it, an off-centre capillary included. So the sideways
-    shift between neighbours, found by cross-correlation, is the sample
-    moving against the axis. Summed up frame by frame it gives each frame's
-    displacement. Over a full turn the sum must come back to zero; what is
-    left over is drift of the estimate and is spread out linearly. The mean
-    is removed too -- that is the axis offset, found separately.
+    The sideways shift between them, found by cross-correlation and summed up
+    frame by frame, gives each frame's displacement. Two things move there:
 
-    Only the in-plane part can be corrected: movement across the sheet
-    changes *which* plane is seen, and no shift brings that back.
+    * the sample against the axis - the wobble, the same in every row;
+    * the outline of anything that does not lie on the axis. The plane
+      turns through it, and its section swings to and fro once per turn
+      (a tube at distance d: by d * cos(angle)), differently in every row
+      if the sample is bent. That is its shape, not a movement.
+
+    So the shifts are measured in bands of rows, the part that swings once
+    per turn is removed from each, and the median over the bands is taken.
+    A real wobble at exactly once per turn is lost with it. It cannot be told
+    from a sample off the axis, and mostly acts like one: the volume is moved
+    sideways, not blurred.
+
+    Over a full turn the sum must come back to zero; what is left over is
+    drift of the estimate and is spread out linearly. Only the in-plane part
+    can be corrected: movement across the sheet changes *which* plane is
+    seen, and no shift brings that back. A scan of less than half a turn is
+    too short to tell the two apart: nothing is corrected.
     """
     data = np.asarray(data, dtype=np.float32)
     n_angles, n_x, n_y = data.shape
     if max_shift is None:
         max_shift = max(3, n_y // 10)
-    steps = np.array([_frame_shift(data[i], data[i + 1], max_shift)
-                      for i in range(n_angles - 1)])
-    u = np.r_[0.0, np.cumsum(steps)]
+    max_shift = min(max_shift, n_y - 1)
     span = abs(angle_stop - angle_start)
-    if abs(span - 360.0) < 1e-6 * max(1.0, span) or span >= 359.0:
-        # Closed loop: the step from the last frame back to the first is
-        # measured too, and the total must be zero.
-        close = _frame_shift(data[-1], data[0], max_shift)
-        miss = u[-1] + close
-        u = u - miss * np.arange(n_angles) / n_angles
-    else:
-        # Open scan: remove the straight-line trend (drift of the estimate).
-        t = np.arange(n_angles)
-        u = u - np.polyval(np.polyfit(t, u, 1), t)
-    u = u - u.mean()
-    u = np.clip(u, -0.1 * n_y, 0.1 * n_y)
+    if span < 179.0 or n_angles < 8:
+        return {"shifts": np.zeros(n_angles), "applied": False, "rms": 0.0,
+                "info": "wobble not corrected: needs half a turn or more"}
+    closed = abs(span - 360.0) < 1.0
+    theta = _angles_rad(n_angles, angle_start, angle_stop)
+    swing = np.stack([np.ones(n_angles), np.cos(theta), np.sin(theta)], axis=1)
+
+    paths, weights = [], []
+    for lo, hi in _bands(n_x, n_bands):
+        steps, alike = _neighbour_shifts(data[:, lo:hi], max_shift, closed)
+        u = np.r_[0.0, np.cumsum(steps[:n_angles - 1])]
+        if closed:
+            u = u - steps.sum() * np.arange(n_angles) / n_angles
+        paths.append(u - swing @ np.linalg.lstsq(swing, u, rcond=None)[0])
+        weights.append(max(float(np.median(alike)), 0.0))
+    # Rows without a sample show noise, which looks different in every frame.
+    weights = np.array(weights)
+    weights[weights < 0.5 * weights.max()] = 0.0
+    u = _weighted_median(np.array(paths), weights)
+    u = np.clip(u - u.mean(), -0.1 * n_y, 0.1 * n_y)
     rms = float(np.sqrt(np.mean(u ** 2)))
     return {"shifts": u, "applied": True, "rms": rms,
             "info": f"wobble rms {rms:.2f} px, peak {np.abs(u).max():.2f} px"}

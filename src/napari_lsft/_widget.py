@@ -166,10 +166,11 @@ class LSFTReconstructionWidget(QWidget):
         self.chk_wobble = QCheckBox("Correct wobble")
         self.chk_wobble.setChecked(True)
         self.chk_wobble.setToolTip(
-            "The sample moving against the axis. Neighbouring frames show almost the same plane; under a perfect "
-            "rotation nothing in it moves sideways between them. The sideways "
-            "shift that is found anyway is the sample wobbling, and each frame "
-            "is shifted back. Movement across the sheet cannot be corrected.")
+            "Finds how far the sample jumps sideways from frame to frame and "
+            "shifts each frame back. A swing of exactly once per turn is left "
+            "alone: a sample beside the axis looks like that. Needs a scan of "
+            "180 deg or more, best 360. Movement across the sheet cannot be "
+            "corrected.")
 
         self.chk_normalize = QCheckBox("Even out frame brightness")
         self.chk_normalize.setChecked(False)
