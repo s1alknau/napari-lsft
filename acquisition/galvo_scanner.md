@@ -385,7 +385,7 @@ the matching :class:`ESP32Controller` methods, so the scanner can be handed to
 ignores the old `frequency` / `amplitude` keywords — those described the
 ESP32's own DAC waveform and have no counterpart here.
 
-In the widget: a **Galvo port** field and **Connect galvo** button sit under the
+In the widget: a **Galvo board** row with its port and a **Connect** button sit under the
 ESP32 connection, and the old *Galvo freq / amplitude* spinboxes are replaced by
 the sweep geometry — centre, width, step, dwell, and where the slow axis parks,
 all in DAC counts. **Light sheet ON/OFF** now drives this board; with no galvo
