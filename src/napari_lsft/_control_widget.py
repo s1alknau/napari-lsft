@@ -48,6 +48,7 @@ from ._galvo import (DAC_CODE_MAX, DAC_CODE_MIN, DAC_FULL_CODE,
                      sheet_geometry, sheet_max_hz, sheet_uniform_fraction)
 from ._hardware import ESP32Controller, ESP32NotAvailable
 from ._reconstruction import reconstruct_volume
+from ._tooltips import slow_tooltips
 
 # The laser lines as wired on this rig: (nm, LASERid, colour). LASERid is the
 # firmware channel (GPIO 16/17/18/19 for 1/2/3/4) -- the wiring order, not the
@@ -168,6 +169,7 @@ class LSFTControlWidget(QWidget):
         self.source = None
         self._worker: Optional[AcquisitionWorker] = None
         self._build_ui()
+        slow_tooltips(self)
 
     # ------------------------------------------------------------------ #
     # UI
