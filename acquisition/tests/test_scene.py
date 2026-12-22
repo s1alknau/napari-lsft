@@ -97,6 +97,27 @@ def test_wobble_is_not_shape():
     assert np.std(truth) > 1.3 and np.std(err) < 0.3, np.std(err)
 
 
+def test_axis_ignores_empty_rows():
+    """Rows with nothing but noise must not pull the axis line around."""
+    from napari_lsft._reconstruction import estimate_rotation_axis
+    y = np.arange(200.0)
+    rng = np.random.default_rng(0)
+    for _ in range(5):
+        frames = np.zeros((90, 64, 200))
+        for x in range(20, 45):  # the sample; its axis is at 92 + 0.05 * (x - 31.5)
+            for r, h in ((-30, 1.0), (12, 0.7), (37, 0.4)):
+                a = 92 + 0.05 * (x - 31.5)
+                frames[0, x] += h * np.exp(-((y - a - r) / 4) ** 2)
+                frames[-1, x] += h * np.exp(-((y - a + r) / 4) ** 2)
+        ax = estimate_rotation_axis(frames + rng.normal(0, 0.03, frames.shape), 0, 180)
+        for x in (20, 44):  # half a pixel at both ends of the sample
+            at = 100 + ax["offset"] + ax["tilt"] * (x - 31.5)
+            assert abs(at - 92 - 0.05 * (x - 31.5)) < 0.5, ax
+        assert not ax["warning"]
+        ax = estimate_rotation_axis(rng.normal(0, 0.03, frames.shape), 0, 180)
+        assert ax["warning"], ax
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

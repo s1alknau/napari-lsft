@@ -113,6 +113,30 @@ def _refine_mirror_axis(prof: np.ndarray, pairs, coarse: float,
     return float(cands[k])
 
 
+def _on_common_line(rows: np.ndarray, pos: np.ndarray, w: np.ndarray,
+                    tol: float = 1.5, max_tilt: float = 0.2) -> np.ndarray:
+    """Which bands lie on the line that most of the weight agrees on.
+
+    Rows without a sample give an axis position too, but a random one, and
+    noise can match its mirror image well by chance. The axis is one straight
+    line, so the bands that see it agree; the others do not count.
+    """
+    best, score = np.ones(len(rows), bool), -1.0
+    for i in range(len(rows)):
+        for j in range(i, len(rows)):  # i == j: a line without tilt
+            if not (w[i] > 0 and w[j] > 0):
+                continue
+            tilt = (pos[j] - pos[i]) / (rows[j] - rows[i]) if j > i else 0.0
+            if abs(tilt) > max_tilt:
+                continue
+            miss = np.abs(pos - pos[i] - tilt * (rows - rows[i]))
+            # Close bands count more, so equal supporters are told apart.
+            total = float(np.sum(w * np.clip(1.0 - (miss / tol) ** 2, 0.0, None)))
+            if total > score:
+                best, score = miss <= tol, total
+    return best
+
+
 def estimate_rotation_axis(
     data: np.ndarray,
     angle_start: float = 0.0,
@@ -128,7 +152,8 @@ def estimate_rotation_axis(
     them gives the axis position, to a fraction of a pixel. All opposite pairs
     are summed, so noise and any wobble average out. Doing it in bands along
     the axis gives a position per band, and a straight line through them gives
-    the axis offset and its tilt against the pixel columns.
+    the axis offset and its tilt against the pixel columns. Bands off the line
+    that most agree on (rows without a sample) are left out.
 
     In tissue that absorbs or scatters, opposite frames are *not* mirror
     images in brightness: the sheet comes in from the same side of the
@@ -139,7 +164,8 @@ def estimate_rotation_axis(
 
     Returns a dict: ``offset`` (axis position minus ``n_y / 2``, pixels, at
     the centre row), ``tilt`` (pixels per row), ``pairs`` (opposite pairs
-    used), ``bands`` (list of (row, position, weight)) and ``method``.
+    used), ``bands`` (list of (row, position, weight)), ``method`` and
+    ``warning`` (empty unless the result is doubtful).
     """
     data = np.asarray(data, dtype=np.float32)
     n_angles, n_x, n_y = data.shape
@@ -148,11 +174,13 @@ def estimate_rotation_axis(
     xc = (n_x - 1) / 2.0
     if not pairs:
         return {"offset": 0.0, "tilt": 0.0, "pairs": 0, "bands": [],
-                "method": "none: no frames 180 deg apart"}
+                "warning": "", "method": "none: no frames 180 deg apart"}
 
-    results = []
+    results, signals = [], []
+    paired = sorted({k for pair in pairs for k in pair})
     for lo, hi in _bands(n_x, n_bands):
         prof = data[:, lo:hi, :].mean(axis=1)            # (n_angles, n_y)
+        signals.append(float(prof[paired].std(axis=1).mean()))
         if flatten_px > 0:
             from scipy.ndimage import gaussian_filter1d
             env = gaussian_filter1d(prof, flatten_px, axis=1, mode="constant")
@@ -184,19 +212,28 @@ def estimate_rotation_axis(
     pos = np.array([r[1] for r in results])
     w = np.array([r[2] for r in results])
     good = w >= 0.3 * w.max() if w.max() > 0 else np.zeros_like(w, bool)
+    n_seen = int(good.sum())
+    # Dim rows have less of a say in where the line is, noise the least.
+    w = w * good * np.sqrt(np.array(signals) / max(max(signals), 1e-12))
+    good &= _on_common_line(rows, pos, w)
     if good.sum() >= 3:
         A = np.vstack([np.ones(good.sum()), rows[good] - xc]).T
         W = np.sqrt(w[good])
         coef, *_ = np.linalg.lstsq(A * W[:, None], pos[good] * W, rcond=None)
         a0, tilt = float(coef[0]), float(coef[1])
-        method = f"{len(pairs)} opposite pair(s), {int(good.sum())} bands, line fit"
+        method = f"{len(pairs)} opposite pair(s), {int(good.sum())} of {n_seen} bands, line fit"
     elif good.any():
         a0, tilt = float(np.average(pos[good], weights=w[good])), 0.0
         method = f"{len(pairs)} opposite pair(s), too few bands for a tilt"
     else:
         a0, tilt = n_y / 2.0, 0.0
         method = "none: no correlation between opposite frames"
+    # That many bands of plain noise fall on one line by chance.
+    warning = ("" if good.sum() > 4 or n_x < 5 else
+               "axis uncertain, too little structure: check it"
+               + (" or scan 360 deg" if len(pairs) < 2 else ""))
     return {"offset": a0 - n_y / 2.0, "tilt": tilt, "pairs": len(pairs),
+            "warning": warning,
             "bands": list(zip(rows.tolist(), pos.tolist(), w.tolist())),
             "method": method}
 
@@ -1542,7 +1579,7 @@ def reconstruct_volume(
         prog.step("axis", "Finding the rotation axis")
         ax = estimate_rotation_axis(data, angle_start, angle_stop)
         offset, tilt = float(ax["offset"]), float(ax["tilt"])
-        report["axis_method"] = ax["method"]
+        report["axis_method"], report["axis_warning"] = ax["method"], ax["warning"]
 
     # Wobble, then the axis once more on the corrected frames.
     if correct_wobble:
@@ -1558,6 +1595,7 @@ def reconstruct_volume(
                 ax = estimate_rotation_axis(data, angle_start, angle_stop)
                 offset, tilt = float(ax["offset"]), float(ax["tilt"])
                 report["axis_method"] = ax["method"] + " (after wobble)"
+                report["axis_warning"] = ax["warning"]
 
     if normalize:
         prog.step("normalize", "Evening out brightness")

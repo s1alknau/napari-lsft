@@ -1342,7 +1342,8 @@ class LSFTControlWidget(QWidget):
             )
             show_info(f"Axis {info.get('axis_offset_px', 0):+.2f} px, tilt "
                       f"{info.get('axis_tilt_px_per_row', 0):+.4f} px/row; "
-                      f"{info.get('wobble', '')}")
+                      f"{info.get('wobble', '')}"
+                      + (f" - {info['axis_warning']}" if info.get("axis_warning") else ""))
             layer = self.viewer.add_image(
                 volume, name="LSFT Reconstruction", rendering="mip",
                 colormap="magma", contrast_limits=display_limits(volume))

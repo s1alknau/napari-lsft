@@ -512,7 +512,8 @@ class LSFTReconstructionWidget(QWidget):
         self.spin_center_offset.setValue(ax["offset"])
         self.spin_axis_tilt.setValue(ax["tilt"])
         show_info(f"Axis offset {ax['offset']:+.2f} px, tilt "
-                  f"{ax['tilt']:+.4f} px/row ({ax['method']})")
+                  f"{ax['tilt']:+.4f} px/row ({ax['method']})"
+                  + (f" - {ax['warning']}" if ax["warning"] else ""))
 
     # ---- Reconstruction ----
 
@@ -680,6 +681,8 @@ class LSFTReconstructionWidget(QWidget):
         if "axis_offset_px" in info:
             extra = (f"; axis {info['axis_offset_px']:+.2f} px, tilt "
                      f"{info['axis_tilt_px_per_row']:+.4f} px/row")
+        if info.get("axis_warning"):
+            extra += f" - {info['axis_warning']}"
         if info.get("method"):
             extra += f"; {info['method']}"
         if info.get("device"):
