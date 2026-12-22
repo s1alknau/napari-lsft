@@ -103,6 +103,11 @@ The input should be a 3D array of shape `(n_angles, n_x, n_y)`:
 - **HDF5** files (`.h5`, `.hdf5`) — auto-detects first 3D dataset
 - **Zarr** arrays (`.zarr`) — supports lazy loading via dask
 
+## Development
+
+How the code is laid out, how to add a camera or a card, and how to run the
+tests: [docs/developers.md](docs/developers.md).
+
 ## License
 
 BSD-3-Clause
