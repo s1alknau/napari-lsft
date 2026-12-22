@@ -81,7 +81,7 @@ Also needed: superglue, silicone grease, thin epoxy or clear lacquer, black foam
 
 1. Glue one magnet into each of the four corner pockets, 0.2 mm below the surface. Let the glue set.
 2. Press the inner and outer bush flush into the two capillary holes.
-3. Push the capillary through both bushes. It must turn freely. If not, ream the bushes by hand.
+3. Push the capillary through both bushes. It must turn freely. If not, ream the bushes by hand. Take the capillary out again; it goes in at step 10.
 
 ### Step 2 — Galvo holder and galvo block
 
@@ -104,7 +104,7 @@ Do not touch the mirrors.
 3. Push the motor shaft through the flange into the coupler and screw the motor to the outside of the flange: 2 × M3×8.
 4. Tighten the motor-side M2 clamp. Leave the other one open for the capillary.
 
-If a clamp screw faces the plate, turn the coupler with **Rotate +** in the plugin. Do not force the motor by hand.
+If a clamp screw faces the plate, connect the motor and turn the coupler with **Rotate +** in the plugin. Do not force the motor by hand.
 
 ### Step 4 — Fibre and collimator
 
@@ -149,7 +149,9 @@ Work in this order. Each step relies on the one before.
 
 **Before you start**
 
+- The [galvo box](../galvo-box/README.md) is wired and the [firmware](../../firmware/README.md) is flashed.
 - Hood off, focus lens slide and chamber **not** fitted.
+- With ±24 V **off**, plug in both galvo cables and lead them straight out for the first 30 mm. They stay plugged in from now on.
 - Galvo drivers on, mirrors at rest: **OFF - mirrors to rest** in the plugin.
 - Laser at value 5 of 255, goggles on.
 - The galvo holder reaches 16.5 mm below the plate. Put the adapter into the stage frame or on supports, not flat on the table.
@@ -212,6 +214,7 @@ Expected: about 180 µm thick (FWHM), over a length of about 2.6 mm.
 1. In **Light sheet (galvo)** choose *Horizontal - X mirror (lower)*, 1.7 mm, and press **Light sheet ON**. The line must run along the capillary.
 2. Set the sheet height with **Sheet position** until the sheet passes through the capillary axis.
 3. Turn the capillary by 360°. The sample must stay in the picture and not touch the glass.
+4. Let the sheet sweep for one minute, then switch it off and ±24 V off. Both galvos must still be cold.
 
 | | Horizontal (mirror 1) | Vertical (mirror 2) |
 |---|---|---|
@@ -222,12 +225,14 @@ Expected: about 180 µm thick (FWHM), over a length of about 2.6 mm.
 
 ![Hood](images/11_hood.png)
 
-1. Place the four hood magnets on the plate magnets, so that they attract. Put glue on top and press the hood down. Let it set.
-2. Plug in both galvo cables and lead them straight out for the first 30 mm. Bend them only after that.
-3. Lower the hood over the cables. Both slots are open at the bottom, so nothing has to be unplugged. The rim must sit flat on the plate all round.
+Laser off.
+
+1. Measure from the plate surface to the tip of the HT-Y board. Up to 30 mm is fine, the roof is at 32 mm.
+2. Lower the hood over the plugged-in cables, **without glue**. Both slots are open at the bottom. The rim must sit flat on the plate all round, and no cable may be pinched.
+3. Take the hood off. Place the four hood magnets on the plate magnets, so that they attract. Put glue on top and press the hood down. Let it set.
 4. Slit two pieces of black foam (26 × 32 mm), put them around the cables and press them into the slot collars.
 
-The magnets are not symmetrical, so the hood fits only one way round.
+The magnets are not symmetrical, so the hood fits only one way round. The slot collars stick out 10 mm (HT-X) and 8.5 mm (HT-Y) beyond the plate: check that the stage leaves room for them.
 
 ### Final check
 
@@ -235,7 +240,6 @@ The magnets are not symmetrical, so the hood fits only one way round.
 - [ ] Capillary turns 360° without slipping
 - [ ] Spot centred on mirror 1, no clipped edge
 - [ ] Thinnest point of the beam on the capillary axis
-- [ ] Galvos cold after one minute of sweeping
 - [ ] No light escapes with the hood on
 
 ---
