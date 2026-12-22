@@ -16,22 +16,19 @@ from typing import Optional
 
 import numpy as np
 from napari.utils.notifications import show_info
-from qtpy.QtCore import QEvent, QObject, Qt, QThread, Signal
+from qtpy.QtCore import QThread, Signal
 from qtpy.QtWidgets import (
-    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
-    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QProgressBar,
     QPushButton,
-    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -48,6 +45,8 @@ from ._galvo import (DAC_CODE_MAX, DAC_CODE_MIN, DAC_FULL_CODE,
                      sheet_geometry, sheet_max_hz, sheet_uniform_fraction)
 from ._hardware import ESP32Controller, ESP32NotAvailable
 from ._reconstruction import reconstruct_volume
+from ._style import (Collapsible, build_panel, button, finish_panel, form_widget,
+                     label, set_role, status_text)
 from ._tooltips import slow_tooltips
 
 # The laser lines as wired on this rig: (nm, LASERid, colour). LASERid is the
@@ -71,32 +70,6 @@ def _led_style(colour: str, on: bool) -> str:
         return (f"background-color: {colour}; border-radius: 8px; "
                 f"border: 1px solid {colour};")
     return f"background-color: {_LED_OFF}; border-radius: 8px; border: 1px solid #555;"
-
-
-class _WheelGuard(QObject):
-    """Let the mouse wheel scroll the panel instead of changing a field.
-
-    The panel lives in a scroll area full of spin boxes and drop-downs. Qt
-    hands the wheel to whatever field is under the cursor, so scrolling past
-    one quietly changes it -- an angle start of -1, a sheet length, a laser
-    power. A field now takes the wheel only once it has been clicked into
-    (has focus); otherwise the event goes on to the scroll area.
-    """
-
-    def eventFilter(self, obj, event):  # noqa: N802 - Qt API
-        if event.type() == QEvent.Wheel and not obj.hasFocus():
-            event.ignore()
-            return True
-        return False
-
-
-def _guard_wheel(root: QWidget) -> None:
-    """Apply :class:`_WheelGuard` to every spin box and drop-down under root."""
-    guard = _WheelGuard(root)
-    root._wheel_guard = guard  # keep it alive with the panel
-    for w in root.findChildren(QAbstractSpinBox) + root.findChildren(QComboBox):
-        w.setFocusPolicy(Qt.StrongFocus)
-        w.installEventFilter(guard)
 
 
 class _RotationMirror:
@@ -175,42 +148,29 @@ class LSFTControlWidget(QWidget):
     # UI
     # ------------------------------------------------------------------ #
     def _build_ui(self):
-        # The panel is taller than most napari docks, so the whole stack lives
-        # inside a scroll area; otherwise the lower groups are simply clipped.
-        outer = QVBoxLayout()
-        outer.setContentsMargins(0, 0, 0, 0)
-        self.setLayout(outer)
+        content, layout, footer = build_panel(self)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        # Let the dock get narrow without forcing a horizontal scrollbar.
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        outer.addWidget(scroll)
-
-        content = QWidget()
-        layout = QVBoxLayout()
-        content.setLayout(layout)
-        scroll.setWidget(content)
-
-        title = QLabel("<b>LSFT Control &amp; Acquisition</b>")
-        title.setAlignment(Qt.AlignCenter)
-        layout.addWidget(title)
-
+        layout.addWidget(label("LSFT Control", "title"))
+        layout.addWidget(label("Connect, set up the light, then scan", "hint"))
         layout.addWidget(self._boards_group())
         layout.addWidget(self._camera_group())
         layout.addWidget(self._illumination_group())
         layout.addWidget(self._sheet_group())
         layout.addWidget(self._rotation_group())
         layout.addWidget(self._acquisition_group())
+        layout.addStretch()
 
+        # Always in reach, wherever the panel is scrolled to.
         self.progress_bar = QProgressBar()
         self.progress_bar.setVisible(False)
-        layout.addWidget(self.progress_bar)
-        layout.addStretch()
+        footer.addWidget(self.progress_bar)
+        row = QHBoxLayout()
+        row.addWidget(self.btn_acquire, 2)
+        row.addWidget(self.btn_all_off, 1)
+        footer.addLayout(row)
         self._set_hw_enabled(False)
         self.grp_sheet.setEnabled(False)
-        _guard_wheel(content)
+        finish_panel(content)
 
     # ---- Controller boards ----
     def _boards_group(self):
@@ -229,9 +189,10 @@ class LSFTControlWidget(QWidget):
             "Port of the LSFT board (lasers, rotation): COM4 on this rig. "
             "'auto' searches all ports - including the galvo board's, which "
             "that resets; connect the galvo first if you use it.")
-        form.addRow("ESP32 port:", self.edit_port)
+        self.edit_port.setMaximumWidth(70)
         row_esp = QHBoxLayout()
-        self.btn_connect_esp = QPushButton("Connect ESP32")
+        row_esp.addWidget(self.edit_port)
+        self.btn_connect_esp = QPushButton("Connect")
         self.btn_connect_esp.clicked.connect(self._connect_esp32)
         row_esp.addWidget(self.btn_connect_esp)
         # Disconnecting is not just tidiness: the port stays locked while the
@@ -241,16 +202,19 @@ class LSFTControlWidget(QWidget):
         self.btn_disconnect_esp.setEnabled(False)
         self.btn_disconnect_esp.clicked.connect(self._disconnect_esp32)
         row_esp.addWidget(self.btn_disconnect_esp)
-        form.addRow(row_esp)
-        self.lbl_esp = QLabel("<i>ESP32: not connected</i>")
-        form.addRow(self.lbl_esp)
+        form.addRow("LSFT board:", row_esp)
+        self.lbl_esp = QLabel(status_text("off", "Not connected"))
+        self.lbl_esp.setWordWrap(True)
+        form.addRow("", self.lbl_esp)
 
         # Galvo scanner: a second board on its own port. It has no usable
         # auto-detection -- it enumerates as a bare USB-Serial/JTAG device.
         self.edit_galvo_port = QLineEdit("COM7")
-        form.addRow("Galvo port:", self.edit_galvo_port)
+        self.edit_galvo_port.setMaximumWidth(70)
+        self.edit_galvo_port.setToolTip("Port of the galvo board: COM7 on this rig.")
         row_galvo = QHBoxLayout()
-        self.btn_connect_galvo = QPushButton("Connect galvo")
+        row_galvo.addWidget(self.edit_galvo_port)
+        self.btn_connect_galvo = QPushButton("Connect")
         self.btn_connect_galvo.clicked.connect(self._connect_galvo)
         row_galvo.addWidget(self.btn_connect_galvo)
         # Releases COM7 for a bench script or a flash -- mirrors parked at
@@ -259,9 +223,10 @@ class LSFTControlWidget(QWidget):
         self.btn_disconnect_galvo.setEnabled(False)
         self.btn_disconnect_galvo.clicked.connect(self._disconnect_galvo)
         row_galvo.addWidget(self.btn_disconnect_galvo)
-        form.addRow(row_galvo)
-        self.lbl_galvo = QLabel("<i>Galvo: not connected</i>")
-        form.addRow(self.lbl_galvo)
+        form.addRow("Galvo board:", row_galvo)
+        self.lbl_galvo = QLabel(status_text("off", "Not connected"))
+        self.lbl_galvo.setWordWrap(True)
+        form.addRow("", self.lbl_galvo)
         return grp
 
     # ---- Camera ----
@@ -273,18 +238,32 @@ class LSFTControlWidget(QWidget):
         self.combo_source = QComboBox()
         self.combo_source.addItems(["imswitch-http", "imswitch-stream", "gxipy",
                                     "simulated"])
-        form.addRow("Camera source:", self.combo_source)
+        form.addRow("Source:", self.combo_source)
         self.edit_cam_host = QLineEdit("127.0.0.1")
-        form.addRow("ImSwitch host:", self.edit_cam_host)
         self.spin_cam_port = QSpinBox()
         self.spin_cam_port.setRange(1, 65535)
         self.spin_cam_port.setValue(8001)
-        form.addRow("ImSwitch port:", self.spin_cam_port)
-        self.btn_connect_cam = QPushButton("Connect camera")
+        row = QHBoxLayout()
+        row.addWidget(self.edit_cam_host, 3)
+        row.addWidget(self.spin_cam_port, 2)
+        self._cam_address = QWidget()
+        row.setContentsMargins(0, 0, 0, 0)
+        self._cam_address.setLayout(row)
+        self._cam_address.setToolTip("Address and port of ImSwitch.")
+        lbl_address = QLabel("ImSwitch at:")
+        form.addRow(lbl_address, self._cam_address)
+
+        def show_address(*_):
+            on = self.combo_source.currentText().startswith("imswitch")
+            self._cam_address.setVisible(on)
+            lbl_address.setVisible(on)
+        self.combo_source.currentIndexChanged.connect(show_address)
+        self.btn_connect_cam = QPushButton("Connect")
         self.btn_connect_cam.clicked.connect(self._connect_camera)
-        form.addRow(self.btn_connect_cam)
-        self.lbl_cam = QLabel("<i>Camera: not connected</i>")
-        form.addRow(self.lbl_cam)
+        form.addRow("", self.btn_connect_cam)
+        self.lbl_cam = QLabel(status_text("off", "Not connected"))
+        self.lbl_cam.setWordWrap(True)
+        form.addRow("", self.lbl_cam)
         return grp
 
     # ---- Illumination ----
@@ -334,9 +313,9 @@ class LSFTControlWidget(QWidget):
             outer.addLayout(row)
             self._laser_rows[channel] = (lamp, spin, btn)
 
-        b_all_off = QPushButton("All lasers OFF")
-        b_all_off.clicked.connect(self._all_lasers_off)
-        outer.addWidget(b_all_off)
+        # Sits in the footer (see _build_ui): in reach at any scroll position.
+        self.btn_all_off = button("Lasers OFF", self._all_lasers_off, "danger")
+        self.btn_all_off.setToolTip("Switches all four laser lines off.")
         return grp
 
     # ---- Light sheet ----
@@ -423,7 +402,7 @@ class LSFTControlWidget(QWidget):
             "(vertical) of mirror rotation (Stand 6 raytrace). Maximum: the "
             "driver's +/-5 V input at its factory scaling, +/-20 deg optical. "
             "Both nominal, not measured here.")
-        form.addRow("", self.lbl_sheet_limits)
+        form.addRow(self.lbl_sheet_limits)
 
         self.spin_sheet_off = QDoubleSpinBox()
         self.spin_sheet_off.setRange(-max_mm, max_mm)
@@ -452,21 +431,19 @@ class LSFTControlWidget(QWidget):
             "Nominal: driver scaling +/-5 V = +/-10 deg mechanical (seller's "
             "figure, not measured here) and the Stand 6 raytrace, 0.87 / "
             "0.86 mm of sheet per mechanical degree.")
-        form.addRow("", self.lbl_sheet_geom)
+        form.addRow(self.lbl_sheet_geom)
 
         row = QHBoxLayout()
         self.btn_sheet_on = QPushButton("Light sheet ON")
         self.btn_sheet_on.clicked.connect(self._galvo_on)
-        self.btn_sheet_off = QPushButton("OFF - mirrors to rest")
+        self.btn_sheet_off = QPushButton("OFF, to rest")
         self.btn_sheet_off.clicked.connect(self._galvo_off)
         row.addWidget(self.btn_sheet_on)
         row.addWidget(self.btn_sheet_off)
         vbox.addLayout(row)
 
         # ---- aiming the mirrors by hand ----
-        vbox.addWidget(QLabel("<b>Point the beam</b> (mirrors hold still)"))
-        aim = QFormLayout()
-        vbox.addLayout(aim)
+        w_aim, aim = form_widget()
         self.spin_aim_x = QDoubleSpinBox()
         self.spin_aim_y = QDoubleSpinBox()
         for spin, axis, label in ((self.spin_aim_x, "X", "Horizontal (X):"),
@@ -486,23 +463,11 @@ class LSFTControlWidget(QWidget):
         b_rest.clicked.connect(self._galvo_rest)
         row.addWidget(b_move)
         row.addWidget(b_rest)
-        vbox.addLayout(row)
+        aim.addRow(row)
+        vbox.addWidget(Collapsible("Point the beam by hand", w_aim))
 
         # ---- advanced: what the board is actually sent ----
-        self.btn_sheet_adv = QPushButton("Show advanced")
-        self.btn_sheet_adv.setCheckable(True)
-        self.btn_sheet_adv.setFlat(True)
-        vbox.addWidget(self.btn_sheet_adv)
-        adv = QWidget()
-        adv_form = QFormLayout()
-        adv_form.setContentsMargins(0, 0, 0, 0)
-        adv.setLayout(adv_form)
-        adv.setVisible(False)
-        vbox.addWidget(adv)
-        self.btn_sheet_adv.toggled.connect(adv.setVisible)
-        self.btn_sheet_adv.toggled.connect(
-            lambda on: self.btn_sheet_adv.setText(
-                "Hide advanced" if on else "Show advanced"))
+        w_adv, adv_form = form_widget()
 
         self.lbl_sheet_codes = QLabel()
         self.lbl_sheet_codes.setWordWrap(True)
@@ -514,8 +479,8 @@ class LSFTControlWidget(QWidget):
                f"driver's signal input, not against ground.")
         self.spin_hold_x = QSpinBox()
         self.spin_hold_y = QSpinBox()
-        for spin, label in ((self.spin_hold_x, "Hold X code (DAC A):"),
-                            (self.spin_hold_y, "Hold Y code (DAC B):")):
+        for spin, label in ((self.spin_hold_x, "Hold X (DAC A):"),
+                            (self.spin_hold_y, "Hold Y (DAC B):")):
             spin.setRange(DAC_CODE_MIN, DAC_CODE_MAX)
             spin.setValue(DAC_ZERO_CODE)
             spin.setSingleStep(25)
@@ -524,6 +489,7 @@ class LSFTControlWidget(QWidget):
         b_park = QPushButton("Hold these codes")
         b_park.clicked.connect(self._galvo_park)
         adv_form.addRow(b_park)
+        vbox.addWidget(Collapsible("Advanced: DAC codes", w_adv))
 
         for w in (self.spin_sheet_len, self.spin_sheet_off,
                   self.spin_sheet_aim, self.spin_sheet_hz):
@@ -547,20 +513,20 @@ class LSFTControlWidget(QWidget):
 
         self.spin_jog = QDoubleSpinBox()
         self.spin_jog.setRange(-360, 360); self.spin_jog.setValue(10)
-        self.spin_jog.setSuffix(" deg")
-        form.addRow("Jog step:", self.spin_jog)
+        self.spin_jog.setSuffix("°")
+        form.addRow("Step:", self.spin_jog)
         row = QHBoxLayout()
-        b_minus = QPushButton("- Rotate"); b_minus.clicked.connect(lambda: self._rotate(-1))
+        b_minus = QPushButton("\u2212 Rotate"); b_minus.clicked.connect(lambda: self._rotate(-1))
         b_plus = QPushButton("Rotate +"); b_plus.clicked.connect(lambda: self._rotate(+1))
         row.addWidget(b_minus); row.addWidget(b_plus)
         form.addRow(row)
         row2 = QHBoxLayout()
         b_zero = QPushButton("Set zero"); b_zero.clicked.connect(self._zero)
-        b_stop = QPushButton("Stop"); b_stop.clicked.connect(self._stop)
+        b_stop = set_role(QPushButton("Stop"), "danger"); b_stop.clicked.connect(self._stop)
         b_pos = QPushButton("Read pos"); b_pos.clicked.connect(self._read_pos)
         row2.addWidget(b_zero); row2.addWidget(b_stop); row2.addWidget(b_pos)
         form.addRow(row2)
-        self.lbl_pos = QLabel("position: -")
+        self.lbl_pos = QLabel("Position: -")
         form.addRow(self.lbl_pos)
         return grp
 
@@ -574,24 +540,30 @@ class LSFTControlWidget(QWidget):
         # A full turn by default: every plane is seen twice, which is what
         # lets the reconstruction find the axis, its tilt and any wobble.
         self.spin_nangles.setRange(2, 100000); self.spin_nangles.setValue(360)
-        form.addRow("N angles:", self.spin_nangles)
+        form.addRow("Frames:", self.spin_nangles)
         self.spin_astart = QDoubleSpinBox()
         self.spin_astart.setRange(-360, 360); self.spin_astart.setValue(0)
-        form.addRow("Angle start:", self.spin_astart)
+        self.spin_astart.setSuffix("°")
         self.spin_astop = QDoubleSpinBox()
         self.spin_astop.setRange(0, 720); self.spin_astop.setValue(360)
-        form.addRow("Angle stop:", self.spin_astop)
+        self.spin_astop.setSuffix("°")
+        row = QHBoxLayout()
+        row.addWidget(self.spin_astart, 1)
+        row.addWidget(QLabel("to"))
+        row.addWidget(self.spin_astop, 1)
+        form.addRow("Angles:", row)
         self.spin_settle = QDoubleSpinBox()
         self.spin_settle.setRange(0, 5); self.spin_settle.setValue(0.05)
         self.spin_settle.setSingleStep(0.01)
-        form.addRow("Settle (s):", self.spin_settle)
-        self.chk_auto_galvo = QCheckBox("Auto light sheet during scan")
+        self.spin_settle.setSuffix(" s")
+        form.addRow("Settle time:", self.spin_settle)
+        self.chk_auto_galvo = QCheckBox("Light sheet on during the scan")
         self.chk_auto_galvo.setChecked(True)
         form.addRow(self.chk_auto_galvo)
 
         row_out = QHBoxLayout()
         self.edit_out = QLineEdit("")
-        self.edit_out.setPlaceholderText("raw stack .h5 / .zarr (optional)")
+        self.edit_out.setPlaceholderText(".h5 or .zarr (optional)")
         b_browse = QPushButton("...")
         b_browse.clicked.connect(self._browse_out)
         row_out.addWidget(self.edit_out); row_out.addWidget(b_browse)
@@ -601,10 +573,8 @@ class LSFTControlWidget(QWidget):
         self.chk_reconstruct.setChecked(True)
         form.addRow(self.chk_reconstruct)
 
-        self.btn_acquire = QPushButton("▶  Acquire")
-        self.btn_acquire.setStyleSheet("QPushButton { font-weight: bold; padding: 8px; }")
-        self.btn_acquire.clicked.connect(self._start_acquire)
-        form.addRow(self.btn_acquire)
+        # Sits in the footer (see _build_ui).
+        self.btn_acquire = button("Start scan", self._start_acquire, "primary")
         return grp
 
     # ------------------------------------------------------------------ #
@@ -619,10 +589,10 @@ class LSFTControlWidget(QWidget):
             ).connect()
         except GalvoNotAvailable as e:
             self.galvo = None
-            self.lbl_galvo.setText("<i>Galvo: not connected</i>")
+            self.lbl_galvo.setText(status_text("off", "Not connected"))
             show_info(str(e))
             return
-        self.lbl_galvo.setText(f"<b>Galvo:</b> {self.galvo.identify()}")
+        self.lbl_galvo.setText(status_text("ok", "Connected", self.galvo.identify()))
         self.grp_sheet.setEnabled(True)
         self._set_sheet_state("rest")
         self.btn_connect_galvo.setEnabled(False)
@@ -648,7 +618,7 @@ class LSFTControlWidget(QWidget):
                 pass
         self.galvo = None
         self._set_sheet_state("rest")
-        self.lbl_galvo.setText("<i>Galvo: not connected</i>")
+        self.lbl_galvo.setText(status_text("off", "Not connected"))
         self.grp_sheet.setEnabled(False)
         self.btn_connect_galvo.setEnabled(True)
         self.btn_disconnect_galvo.setEnabled(False)
@@ -745,14 +715,15 @@ class LSFTControlWidget(QWidget):
             ).connect()
         except ESP32NotAvailable as e:
             self.controller = None
-            self.lbl_esp.setText("<i>ESP32: not connected</i>")
+            self.lbl_esp.setText(status_text("off", "Not connected"))
             show_info(str(e))
             return
-        state = "connected" if self.controller.is_connected else "MOCK (no hardware)"
+        state = "Connected" if self.controller.is_connected else "Mock - no hardware"
         # Name the board that actually answered: with two ESP32s on the bench,
         # "connected" alone hides which one is listening.
         self.lbl_esp.setText(
-            f"<b>ESP32: {state}</b><br><small>{self.controller.identify()}</small>"
+            status_text("ok" if self.controller.is_connected else "warn",
+                        state, self.controller.identify())
         )
         self._set_hw_enabled(True)
         self.btn_connect_esp.setEnabled(False)
@@ -773,7 +744,7 @@ class LSFTControlWidget(QWidget):
             except Exception:  # noqa: BLE001 - releasing the port must not raise
                 pass
         self.controller = None
-        self.lbl_esp.setText("<i>ESP32: not connected</i>")
+        self.lbl_esp.setText(status_text("off", "Not connected"))
         self._set_hw_enabled(False)
         self.btn_connect_esp.setEnabled(True)
         self.btn_disconnect_esp.setEnabled(False)
@@ -788,10 +759,10 @@ class LSFTControlWidget(QWidget):
             self.source = make_frame_source(kind, **kwargs).open()
         except Exception as e:  # noqa: BLE001
             self.source = None
-            self.lbl_cam.setText("<i>Camera: not connected</i>")
+            self.lbl_cam.setText(status_text("off", "Not connected"))
             show_info(f"Camera connect failed: {e}")
             return
-        self.lbl_cam.setText(f"<b>Camera: {kind} connected</b>")
+        self.lbl_cam.setText(status_text("ok", "Connected", kind))
 
         if kind != "simulated":
             return
@@ -799,16 +770,17 @@ class LSFTControlWidget(QWidget):
             # No board: the simulated rig is its own rotation controller, so
             # the widget can be exercised with no hardware at all.
             self.controller = self.source
-            self.lbl_esp.setText("<b>ESP32: SIMULATED</b>")
+            self.lbl_esp.setText(status_text("warn", "Simulated"))
             self._set_hw_enabled(True)
-            self.lbl_cam.setText("<b>Camera: simulated</b> (rotation simulated too)")
+            self.lbl_cam.setText(status_text(
+                "warn", "Simulated", "rotation simulated too"))
         else:
             # Real board connected: keep it. The motor, lasers and light
             # sheet run for real; only the frames are simulated, following
             # the motor's angle (see _RotationMirror).
             self.lbl_cam.setText(
-                "<b>Camera: simulated frames</b> - motor, lasers and light "
-                "sheet are real")
+                status_text("warn", "Simulated frames",
+                            "motor, lasers and light sheet are real"))
 
     def _set_hw_enabled(self, enabled: bool):
         # illumination/rotation need the ESP32; acquisition needs both (checked at run)
@@ -937,7 +909,7 @@ class LSFTControlWidget(QWidget):
     def _zero(self):
         if self._guard():
             self.controller.zero_rotation()
-            self.lbl_pos.setText("position: 0.0 deg")
+            self.lbl_pos.setText("Position: 0.0°")
 
     def _stop(self):
         if self._guard():
@@ -945,7 +917,7 @@ class LSFTControlWidget(QWidget):
 
     def _read_pos(self):
         if self._guard():
-            self.lbl_pos.setText(f"position: {self.controller.rotation_position():.2f} deg")
+            self.lbl_pos.setText(f"Position: {self.controller.rotation_position():.2f}°")
 
     # ------------------------------------------------------------------ #
     # Acquisition
@@ -971,7 +943,7 @@ class LSFTControlWidget(QWidget):
             # Without a galvo board there is nothing to switch: falling back to
             # the ESP32 would call /dac_act, which its firmware only
             # acknowledges. Say so rather than record a stack in the dark.
-            show_info("Auto light sheet is on but no galvo board is connected "
+            show_info("'Light sheet on during the scan' is ticked but no galvo board is connected "
                       "- the sheet will not be switched. Connect it, or untick "
                       "the box and drive the sweep yourself.")
 

@@ -15,26 +15,24 @@ import napari
 import numpy as np
 from napari.layers import Image
 from napari.utils.notifications import show_info
-from qtpy.QtCore import QThread, QTimer, Signal, Qt
+from qtpy.QtCore import QThread, QTimer, Signal
 from qtpy.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
-    QFrame,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QProgressBar,
-    QPushButton,
-    QScrollArea,
     QSpinBox,
-    QVBoxLayout,
     QWidget,
 )
 
 from ._reconstruction import estimate_rotation_axis, gpu_name, reconstruct_volume
+from ._style import (Collapsible, build_panel, button, finish_panel, form_widget,
+                     label)
 from ._tooltips import slow_tooltips
 
 
@@ -89,75 +87,62 @@ class LSFTReconstructionWidget(QWidget):
         slow_tooltips(self)
 
     def _init_ui(self):
-        # Everything sits in a scroll area: the panel is taller than most
-        # screens, and without it the panel's minimum size is the sum of all
-        # controls, so a floating panel cannot be made smaller.
-        outer = QVBoxLayout()
-        outer.setContentsMargins(0, 0, 0, 0)
-        self.setLayout(outer)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        outer.addWidget(scroll)
-        content = QWidget()
-        layout = QVBoxLayout()
-        content.setLayout(layout)
-        scroll.setWidget(content)
+        content, layout, footer = build_panel(self)
 
-        # ---- Title ----
-        title = QLabel("<b>LSFT Reconstruction</b>")
-        title.setAlignment(Qt.AlignCenter)
-        layout.addWidget(title)
+        layout.addWidget(label("LSFT Reconstruction", "title"))
+        layout.addWidget(label("3D volume from a rotational light-sheet scan", "hint"))
 
-        subtitle = QLabel(
-            "<small>Polar → Cartesian reconstruction for<br>"
-            "rotational light-sheet tomography</small>"
-        )
-        subtitle.setAlignment(Qt.AlignCenter)
-        layout.addWidget(subtitle)
-
-        # ---- Data source ----
+        # ---- Data ----
         grp_data = QGroupBox("Data")
         form_data = QFormLayout()
         grp_data.setLayout(form_data)
 
         self.combo_layer = QComboBox()
+        self.lbl_data = label("", "hint")
+        self.combo_layer.currentIndexChanged.connect(self._update_data_info)
         self._refresh_layers()
         self.viewer.layers.events.inserted.connect(self._refresh_layers)
         self.viewer.layers.events.removed.connect(self._refresh_layers)
-        form_data.addRow("Input layer:", self.combo_layer)
-
-        btn_load = QPushButton("Load file...")
-        btn_load.clicked.connect(self._load_file)
-        form_data.addRow(btn_load)
-
+        row = QHBoxLayout()
+        row.addWidget(self.combo_layer, 1)
+        row.addWidget(button("Open...", self._load_file))
+        form_data.addRow("Raw stack:", row)
+        form_data.addRow(self.lbl_data)
         layout.addWidget(grp_data)
 
-        # ---- Geometry ----
-        grp_geom = QGroupBox("Geometry")
-        form_geom = QFormLayout()
-        grp_geom.setLayout(form_geom)
+        # ---- Method: what most runs need ----
+        grp_method = QGroupBox("Method")
+        form_method = QFormLayout()
+        grp_method.setLayout(form_method)
+        layout.addWidget(grp_method)
+
+        # The rest is folded away, one card per topic.
+        w_axis, form_axis = form_widget()
+        w_fusion, form_fusion = form_widget()
+        w_output, form_output = form_widget()
+        w_basic, form_basic = form_widget()
+        form_basic.setContentsMargins(0, 0, 0, 0)
 
         self.spin_angle_start = QDoubleSpinBox()
         self.spin_angle_start.setRange(-360, 360)
         self.spin_angle_start.setValue(0.0)
         self.spin_angle_start.setSuffix("°")
-        form_geom.addRow("Angle start:", self.spin_angle_start)
 
         self.spin_angle_stop = QDoubleSpinBox()
         self.spin_angle_stop.setRange(0, 720)
         self.spin_angle_stop.setValue(360.0)
         self.spin_angle_stop.setSuffix("°")
-        form_geom.addRow("Angle stop:", self.spin_angle_stop)
+        row = QHBoxLayout()
+        row.addWidget(self.spin_angle_start, 1)
+        row.addWidget(QLabel("to"))
+        row.addWidget(self.spin_angle_stop, 1)
+        form_data.addRow("Angles:", row)
 
         self.spin_center_offset = QDoubleSpinBox()
         self.spin_center_offset.setRange(-500, 500)
         self.spin_center_offset.setValue(0.0)
         self.spin_center_offset.setDecimals(1)
         self.spin_center_offset.setSuffix(" px")
-        form_geom.addRow("Center offset:", self.spin_center_offset)
 
         self.spin_axis_tilt = QDoubleSpinBox()
         self.spin_axis_tilt.setRange(-1.0, 1.0)
@@ -168,7 +153,6 @@ class LSFTReconstructionWidget(QWidget):
         self.spin_axis_tilt.setToolTip(
             "How far the axis moves sideways per detector row: the capillary "
             "is not parallel to the pixel columns. Used when auto-detect is off.")
-        form_geom.addRow("Axis tilt:", self.spin_axis_tilt)
 
         self.chk_auto_center = QCheckBox("Auto-detect axis position and tilt")
         self.chk_auto_center.setChecked(True)
@@ -177,24 +161,21 @@ class LSFTReconstructionWidget(QWidget):
             "by band along the capillary: gives the axis position to a "
             "fraction of a pixel and its tilt. A full 360 deg scan has many "
             "such pairs; a 180 deg scan has one (first and last frame).")
-        form_geom.addRow(self.chk_auto_center)
 
-        self.chk_wobble = QCheckBox("Correct wobble (sample moving against the axis)")
+        self.chk_wobble = QCheckBox("Correct wobble")
         self.chk_wobble.setChecked(True)
         self.chk_wobble.setToolTip(
-            "Neighbouring frames show almost the same plane; under a perfect "
+            "The sample moving against the axis. Neighbouring frames show almost the same plane; under a perfect "
             "rotation nothing in it moves sideways between them. The sideways "
             "shift that is found anyway is the sample wobbling, and each frame "
             "is shifted back. Movement across the sheet cannot be corrected.")
-        form_geom.addRow(self.chk_wobble)
 
-        self.chk_normalize = QCheckBox("Even out frame brightness (laser drift, bleaching)")
+        self.chk_normalize = QCheckBox("Even out frame brightness")
         self.chk_normalize.setChecked(False)
         self.chk_normalize.setToolTip(
-            "Scales each frame so the sample along the rotation axis -- the "
+            "Against laser drift and bleaching: scales each frame so the sample along the rotation axis -- the "
             "same in every frame -- is equally bright. Skipped if there is "
             "too little signal on the axis.")
-        form_geom.addRow(self.chk_normalize)
 
         self.combo_method = QComboBox()
         self.combo_method.addItem("Direct (fast)", "polar")
@@ -204,7 +185,6 @@ class LSFTReconstructionWidget(QWidget):
             "models the sheet thickness and combines all angles "
             "(Richardson-Lucy): detail finer than the sheet, minutes to hours "
             "per volume -- downsample first for a quick look.")
-        form_geom.addRow("Method:", self.combo_method)
 
         self.spin_sheet_fwhm = QDoubleSpinBox()
         self.spin_sheet_fwhm.setRange(0.0, 500.0)
@@ -215,7 +195,6 @@ class LSFTReconstructionWidget(QWidget):
             "Light-sheet thickness (FWHM) in camera pixels at full resolution: "
             "sheet thickness in um / pixel size in the sample in um. "
             "Used by multi-view fusion only.")
-        form_geom.addRow("Sheet FWHM:", self.spin_sheet_fwhm)
 
         self.spin_fusion_iter = QSpinBox()
         self.spin_fusion_iter.setRange(1, 200)
@@ -224,7 +203,6 @@ class LSFTReconstructionWidget(QWidget):
             "Richardson-Lucy passes, each over 8 subsets of the angles. "
             "15 is a good default; 25-40 is a little sharper in simulation "
             "(correlation 0.858 -> 0.871) at 2-3x the time, e.g. overnight.")
-        form_geom.addRow("Fusion passes:", self.spin_fusion_iter)
 
         self.spin_fusion_tv = QDoubleSpinBox()
         self.spin_fusion_tv.setRange(0.0, 0.1)
@@ -235,14 +213,12 @@ class LSFTReconstructionWidget(QWidget):
             "Edge-preserving smoothing (total variation). Keeps noise from "
             "growing over many passes while edges stay sharp. 0 = off; "
             "0.004-0.01 worked best in simulation; too high flattens detail.")
-        form_geom.addRow("Fusion smoothing:", self.spin_fusion_tv)
 
-        self.chk_fusion_accel = QCheckBox("Accelerate fusion")
+        self.chk_fusion_accel = QCheckBox("Accelerate")
         self.chk_fusion_accel.setChecked(False)
         self.chk_fusion_accel.setToolTip(
             "Extrapolates along the last update (Biggs-Andrews): faster, but "
             "grainier in the simulation. Off by default.")
-        form_geom.addRow(self.chk_fusion_accel)
 
         self.combo_device = QComboBox()
         self.combo_device.addItem("GPU", "gpu")
@@ -261,7 +237,6 @@ class LSFTReconstructionWidget(QWidget):
             self.combo_device.setToolTip(
                 "No usable CUDA GPU (or CuPy not installed): the fusion runs on "
                 "the CPU, without the GPU-only parts of the model.")
-        form_geom.addRow("Fusion runs on:", self.combo_device)
 
         # Detection optics and tissue loss in the fusion model (GPU only).
         self.spin_det_blur = QDoubleSpinBox()
@@ -274,7 +249,6 @@ class LSFTReconstructionWidget(QWidget):
             "In-focus blur of the objective (Gaussian sigma) in detector pixels: "
             "about 0.21 * wavelength / NA divided by the pixel size in the "
             "sample. 0 = not modelled. GPU only.")
-        form_geom.addRow("Objective blur:", self.spin_det_blur)
 
         self.spin_det_na = QDoubleSpinBox()
         self.spin_det_na.setRange(0.0, 1.0)
@@ -285,7 +259,6 @@ class LSFTReconstructionWidget(QWidget):
             "NA of the objective. Sheet parts away from the focal plane are "
             "blurred more (defocus); the fusion takes that out. 0 = not "
             "modelled. GPU only.")
-        form_geom.addRow("Objective NA:", self.spin_det_na)
 
         self.spin_atten = QDoubleSpinBox()
         self.spin_atten.setRange(0.0, 20.0)
@@ -297,37 +270,31 @@ class LSFTReconstructionWidget(QWidget):
             "Light lost in the tissue, per 100 detector pixels of path "
             "(1 = the light drops to 37 % over 100 px). Both the sheet going in "
             "and the fluorescence going out are corrected. 0 = off. GPU only.")
-        form_geom.addRow("Tissue attenuation:", self.spin_atten)
 
         self.chk_sheet_high = QCheckBox("Sheet enters from the right of the image")
         self.chk_sheet_high.setToolTip("Geometry for the attenuation correction.")
-        form_geom.addRow(self.chk_sheet_high)
-        self.chk_cam_flip = QCheckBox("Camera on the other side (attenuation)")
+        self.chk_cam_flip = QCheckBox("Camera on the other side")
         self.chk_cam_flip.setToolTip(
             "Geometry for the attenuation correction: toggle if the correction "
             "makes one side of the sample darker instead of evening it out.")
-        form_geom.addRow(self.chk_cam_flip)
 
         self.chk_atten_auto = QCheckBox("Estimate attenuation from the data")
         self.chk_atten_auto.setToolTip(
             "Finds the tissue attenuation and its geometry with short test "
             "fusions on the brightest part of the sample (a few minutes on "
             "full-size data). Needs the background model to be reliable.")
-        form_geom.addRow(self.chk_atten_auto)
 
-        self.chk_background = QCheckBox("Remove camera offset and scattered light")
+        self.chk_background = QCheckBox("Remove background and scattered light")
         self.chk_background.setChecked(True)
         self.chk_background.setToolTip(
             "Takes off the camera offset and models a smooth background per "
             "view (scattered light). In simulation the largest single gain.")
-        form_geom.addRow(self.chk_background)
 
-        self.chk_register = QCheckBox("Refine each view's position (wobble)")
+        self.chk_register = QCheckBox("Refine each view's position")
         self.chk_register.setChecked(True)
         self.chk_register.setToolTip(
             "Re-aligns every view against the current estimate a few times "
             "during the fusion: corrects wobble and jitter. About 1.5x slower.")
-        form_geom.addRow(self.chk_register)
 
         self.spin_rayleigh = QDoubleSpinBox()
         self.spin_rayleigh.setRange(0.0, 100000.0)
@@ -338,7 +305,6 @@ class LSFTReconstructionWidget(QWidget):
             "Sheet shape measured with beads: distance from the thinnest point "
             "at which the sheet is 1.41x thicker (Rayleigh length), in "
             "detector pixels. 0 = same thickness everywhere.")
-        form_geom.addRow("Sheet Rayleigh length:", self.spin_rayleigh)
 
         self.spin_waist = QDoubleSpinBox()
         self.spin_waist.setRange(-100000.0, 100000.0)
@@ -348,36 +314,74 @@ class LSFTReconstructionWidget(QWidget):
         self.spin_waist.setToolTip(
             "Where the sheet is thinnest, in detector pixels from the rotation "
             "axis along the image rows (positive = right).")
-        form_geom.addRow("Sheet waist position:", self.spin_waist)
 
         self.combo_reg = QComboBox()
-        self.combo_reg.addItems(["tv", "hessian"])
+        self.combo_reg.addItem("Sharp edges (TV)", "tv")
+        self.combo_reg.addItem("Soft gradients (Hessian)", "hessian")
         self.combo_reg.setToolTip(
-            "Smoothing type. 'tv' kept cells sharpest in simulation; 'hessian' "
+            "Smoothing type. TV kept cells sharpest in simulation; Hessian "
             "avoids staircase edges but blurred small cells there.")
-        form_geom.addRow("Smoothing type:", self.combo_reg)
 
         self.chk_reverse = QCheckBox("Reverse rotation direction")
         self.chk_reverse.setChecked(False)
         self.chk_reverse.setToolTip(
             "If the stage turns the other way than assumed, the volume comes "
             "out mirrored. Check once with an asymmetric sample.")
-        form_geom.addRow(self.chk_reverse)
 
         self._gpu_only = [self.spin_det_blur, self.spin_det_na, self.spin_atten,
                           self.chk_sheet_high, self.chk_cam_flip, self.chk_atten_auto,
                           self.chk_register, self.spin_rayleigh, self.spin_waist,
                           self.combo_reg]
+
+        # ---- Method card ----
+        form_method.addRow("Method:", self.combo_method)
+        form_basic.addRow("Sheet FWHM:", self.spin_sheet_fwhm)
+        form_basic.addRow("Passes:", self.spin_fusion_iter)
+        form_basic.addRow("Run on:", self.combo_device)
+        form_method.addRow(w_basic)
+
+        # ---- Rotation axis and corrections ----
+        self.btn_estimate_cor = button("Measure now", self._estimate_cor)
+        self.btn_estimate_cor.setToolTip(
+            "Finds the axis position and tilt in the selected stack and "
+            "enters them here.")
+        form_axis.addRow(self.chk_auto_center)
+        form_axis.addRow("Axis offset:", self.spin_center_offset)
+        form_axis.addRow("Axis tilt:", self.spin_axis_tilt)
+        form_axis.addRow("", self.btn_estimate_cor)
+        form_axis.addRow(self.chk_wobble)
+        form_axis.addRow(self.chk_normalize)
+        form_axis.addRow(self.chk_reverse)
+        layout.addWidget(Collapsible("Rotation axis and corrections", w_axis))
+
+        # ---- Fusion model ----
+        form_fusion.addRow(self.chk_background)
+        form_fusion.addRow(self.chk_register)
+        form_fusion.addRow("Smoothing:", self.spin_fusion_tv)
+        form_fusion.addRow("Smoothing type:", self.combo_reg)
+        form_fusion.addRow(self.chk_fusion_accel)
+        form_fusion.addRow(label("Optics", "heading"))
+        form_fusion.addRow("Objective blur:", self.spin_det_blur)
+        form_fusion.addRow("Objective NA:", self.spin_det_na)
+        form_fusion.addRow("Rayleigh length:", self.spin_rayleigh)
+        form_fusion.addRow("Sheet waist:", self.spin_waist)
+        form_fusion.addRow(label("Light lost in the tissue", "heading"))
+        form_fusion.addRow(self.chk_atten_auto)
+        form_fusion.addRow("Attenuation:", self.spin_atten)
+        form_fusion.addRow(self.chk_sheet_high)
+        form_fusion.addRow(self.chk_cam_flip)
+        self.card_fusion = Collapsible("Fusion details", w_fusion)
+        layout.addWidget(self.card_fusion)
+
+        self._fusion_basic = w_basic
+        self.combo_method.currentIndexChanged.connect(self._update_method_controls)
         self.combo_device.currentIndexChanged.connect(self._update_device_controls)
+        self.chk_auto_center.toggled.connect(self._update_method_controls)
+        self.chk_atten_auto.toggled.connect(self._update_device_controls)
+        self._update_method_controls()
         self._update_device_controls()
 
-        layout.addWidget(grp_geom)
-
-        # ---- Reconstruction ----
-        grp_recon = QGroupBox("Reconstruction")
-        form_recon = QFormLayout()
-        grp_recon.setLayout(form_recon)
-
+        # ---- Output ----
         self.spin_output_size = QSpinBox()
         # 0 = auto (the detector width). The range used to start at 32, so
         # "auto" could never be chosen and every slice came out 32 x 32.
@@ -385,97 +389,65 @@ class LSFTReconstructionWidget(QWidget):
         self.spin_output_size.setSpecialValueText("auto")
         self.spin_output_size.setValue(0)
         self.spin_output_size.setSpecialValueText("auto")
-        form_recon.addRow("Output size:", self.spin_output_size)
+        form_output.addRow("Output size:", self.spin_output_size)
 
         self.spin_downsample = QDoubleSpinBox()
         self.spin_downsample.setRange(0.05, 1.0)
         self.spin_downsample.setValue(1.0)
         self.spin_downsample.setSingleStep(0.1)
-        form_recon.addRow("Downsample:", self.spin_downsample)
+        form_output.addRow("Downsample:", self.spin_downsample)
 
         self.combo_interp = QComboBox()
         self.combo_interp.addItems(["Linear (1)", "Cubic (3)"])
         self.combo_interp.setCurrentIndex(1)
-        form_recon.addRow("Interpolation:", self.combo_interp)
+        form_output.addRow("Interpolation:", self.combo_interp)
 
         self.spin_workers = QSpinBox()
         self.spin_workers.setRange(1, 32)
         self.spin_workers.setValue(4)
-        form_recon.addRow("Threads:", self.spin_workers)
-
-        layout.addWidget(grp_recon)
-
-        # ---- Filtering ----
-        grp_filter = QGroupBox("Filtering")
-        form_filter = QFormLayout()
-        grp_filter.setLayout(form_filter)
+        form_output.addRow("Threads:", self.spin_workers)
 
         self.spin_pre_sigma = QDoubleSpinBox()
         self.spin_pre_sigma.setRange(0, 10)
         self.spin_pre_sigma.setValue(0.0)
         self.spin_pre_sigma.setSingleStep(0.5)
-        form_filter.addRow("Pre-filter σ:", self.spin_pre_sigma)
+        form_output.addRow("Blur before (σ):", self.spin_pre_sigma)
 
         self.spin_post_sigma = QDoubleSpinBox()
         self.spin_post_sigma.setRange(0, 10)
         self.spin_post_sigma.setValue(0.0)
         self.spin_post_sigma.setSingleStep(0.5)
-        form_filter.addRow("Post-filter σ:", self.spin_post_sigma)
+        form_output.addRow("Blur after (σ):", self.spin_post_sigma)
 
-        layout.addWidget(grp_filter)
+        layout.addWidget(Collapsible("Output and filters", w_output))
 
-        # ---- Actions ----
-        grp_actions = QGroupBox("Actions")
-        vbox_actions = QVBoxLayout()
-        grp_actions.setLayout(vbox_actions)
+        # ---- Export ----
+        grp_export = QGroupBox("Save the volume")
+        hbox_export = QHBoxLayout()
+        grp_export.setLayout(hbox_export)
+        for text, fmt in (("TIFF", "tiff"), ("HDF5", "hdf5"), ("Zarr", "zarr")):
+            hbox_export.addWidget(button(text, lambda _=False, f=fmt: self._save_volume(f)))
+        layout.addWidget(grp_export)
+        layout.addStretch()
 
-        self.btn_estimate_cor = QPushButton("Estimate Center of Rotation")
-        self.btn_estimate_cor.clicked.connect(self._estimate_cor)
-        vbox_actions.addWidget(self.btn_estimate_cor)
-
-        self.btn_reconstruct = QPushButton("▶  Reconstruct")
-        self.btn_reconstruct.setStyleSheet(
-            "QPushButton { font-weight: bold; padding: 8px; }"
-        )
-        self.btn_reconstruct.clicked.connect(self._start_reconstruction)
-        vbox_actions.addWidget(self.btn_reconstruct)
-
+        # ---- Footer: always in reach ----
         self.progress_bar = QProgressBar()
         self.progress_bar.setVisible(False)
         self.progress_bar.setFormat("%p %")
-        vbox_actions.addWidget(self.progress_bar)
+        footer.addWidget(self.progress_bar)
         self.progress_label = QLabel("")
         self.progress_label.setWordWrap(True)
         self.progress_label.setVisible(False)
-        vbox_actions.addWidget(self.progress_label)
+        footer.addWidget(self.progress_label)
         # Ticks once a second so the elapsed time moves even during a long
         # pass that reports nothing.
         self._progress_timer = QTimer(self)
         self._progress_timer.setInterval(1000)
         self._progress_timer.timeout.connect(self._update_progress_label)
 
-        layout.addWidget(grp_actions)
-
-        # ---- Export ----
-        grp_export = QGroupBox("Export")
-        hbox_export = QHBoxLayout()
-        grp_export.setLayout(hbox_export)
-
-        btn_tiff = QPushButton("Save TIFF")
-        btn_tiff.clicked.connect(lambda: self._save_volume("tiff"))
-        hbox_export.addWidget(btn_tiff)
-
-        btn_hdf5 = QPushButton("Save HDF5")
-        btn_hdf5.clicked.connect(lambda: self._save_volume("hdf5"))
-        hbox_export.addWidget(btn_hdf5)
-
-        btn_zarr = QPushButton("Save Zarr")
-        btn_zarr.clicked.connect(lambda: self._save_volume("zarr"))
-        hbox_export.addWidget(btn_zarr)
-
-        layout.addWidget(grp_export)
-
-        layout.addStretch()
+        self.btn_reconstruct = button("Reconstruct", self._start_reconstruction, "primary")
+        footer.addWidget(self.btn_reconstruct)
+        finish_panel(content)
 
     # ---- Layer management ----
 
@@ -488,6 +460,17 @@ class LSFTReconstructionWidget(QWidget):
         idx = self.combo_layer.findText(current)
         if idx >= 0:
             self.combo_layer.setCurrentIndex(idx)
+        self._update_data_info()
+
+    def _update_data_info(self, *_):
+        """What the chosen layer holds, so a wrong one is noticed early."""
+        name = self.combo_layer.currentText()
+        if name and name in self.viewer.layers:
+            shape = self.viewer.layers[name].data.shape
+            self.lbl_data.setText(
+                f"{shape[0]} frames of {' x '.join(str(n) for n in shape[1:])} px")
+        else:
+            self.lbl_data.setText("Open a raw stack or acquire one in the control panel.")
 
     def _get_input_data(self) -> Optional[np.ndarray]:
         name = self.combo_layer.currentText()
@@ -575,7 +558,7 @@ class LSFTReconstructionWidget(QWidget):
             register_views=self.chk_register.isChecked(),
             sheet_rayleigh=self.spin_rayleigh.value(),
             sheet_waist=self.spin_waist.value(),
-            regularizer=self.combo_reg.currentText(),
+            regularizer=self.combo_reg.currentData(),
             sheet_from_high=self.chk_sheet_high.isChecked(),
             camera_flip=self.chk_cam_flip.isChecked(),
         )
@@ -591,13 +574,26 @@ class LSFTReconstructionWidget(QWidget):
         self._worker.error.connect(self._on_error)
         self._worker.start()
 
+    def _update_method_controls(self, *_):
+        """Show the fusion's settings only when it is chosen."""
+        fusion = self.combo_method.currentData() == "fusion"
+        self._fusion_basic.setVisible(fusion)
+        self.card_fusion.setVisible(fusion)
+        manual = not self.chk_auto_center.isChecked()
+        self.spin_center_offset.setEnabled(manual)
+        self.spin_axis_tilt.setEnabled(manual)
+
     def _update_device_controls(self, *_):
         """Grey out the parts of the fusion model only the GPU path has."""
         on_gpu = self.combo_device.currentData() == "gpu"
         for w in self._gpu_only:
             w.setEnabled(on_gpu)
+        # An estimated value replaces the typed one and its geometry.
+        manual = on_gpu and not self.chk_atten_auto.isChecked()
+        for w in (self.spin_atten, self.chk_sheet_high, self.chk_cam_flip):
+            w.setEnabled(manual)
         if not on_gpu:
-            self.combo_reg.setCurrentText("tv")
+            self.combo_reg.setCurrentIndex(0)
 
     @staticmethod
     def _fmt_time(sec):
