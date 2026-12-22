@@ -423,6 +423,20 @@ one checked against galvo temperature.
 Any `SINGLE` command ends the sweep; it is never stored, so a reboot comes up
 at rest. `napari_lsft` drives it in mm (sheet length, shift, position) and Hz.
 
+### Camera trigger (`/trig_act`) — 2026-12-22, not yet run on the rig
+
+One pulse on the FRAME output (GPIO4, 3.3 V) at the start of the next sweep,
+once per request. A sweep start noticed more than 200 us late is skipped for
+the next one. Wiring to a Daheng MER2-U3 camera (8-pin I/O connector):
+
+| Galvo board, SMA "Frame" | Camera |
+|---|---|
+| centre | pin 5, Line2 (high from 1.9 V) |
+| shield | pin 2, GPIO GND, connected first |
+
+Not to Line0 (pin 1): that input needs at least 5 V. The camera's "-L"
+versions have no trigger input. Wire it with everything unpowered.
+
 ### The sweep is one-sided
 
 0 V is the mirror's mechanical centre, and this board cannot go below it: at

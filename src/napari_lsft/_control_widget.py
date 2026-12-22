@@ -45,7 +45,8 @@ from ._galvo import (DAC_CODE_MAX, DAC_CODE_MIN, DAC_FULL_CODE,
                      OPTICS_CLEAR_DEG_MECH, SHEET_MM_PER_DEG_MECH,
                      GalvoNotAvailable, GalvoScanner, code_to_mm,
                      SHEET_SHAPES, length_to_width, mm_to_code,
-                     sheet_geometry, sheet_max_hz, sheet_uniform_fraction)
+                     sheet_geometry, sheet_max_hz, sheet_uniform_fraction,
+                     whole_sweeps)
 from ._hardware import ESP32Controller, ESP32NotAvailable
 from ._reconstruction import display_limits, reconstruct_volume
 from ._style import (Collapsible, build_panel, button, finish_panel, form_widget,
@@ -346,6 +347,18 @@ class LSFTControlWidget(QWidget):
         lbl_gain = QLabel("Gain:")
         form.addRow(lbl_gain, self.spin_gain)
 
+        self.combo_trigger = QComboBox()
+        self.combo_trigger.addItem("Software", "software")
+        self.combo_trigger.addItem("Galvo (start of a sweep)", "galvo")
+        self.combo_trigger.setToolTip(
+            "What starts each image of a scan. Galvo: the galvo board sends a "
+            "pulse at the start of a sweep, so every image gets the same "
+            "light; the exposure is set to whole sweeps. Needs a cable from "
+            "the board's Frame socket to camera pin 5 (Line2) and pin 2 "
+            "(GND). The live view always uses Software.")
+        lbl_trigger = QLabel("Trigger:")
+        form.addRow(lbl_trigger, self.combo_trigger)
+
         row = QHBoxLayout()
         self.btn_connect_cam = button("Connect", self._connect_camera)
         self.btn_disconnect_cam = button("Disconnect", self._disconnect_camera)
@@ -366,7 +379,8 @@ class LSFTControlWidget(QWidget):
             for w in (lbl_address, self._cam_address):
                 w.setVisible(kind.startswith("imswitch"))
             for w in (lbl_pick, self._cam_pick, lbl_binning, self.combo_binning,
-                      lbl_exposure, self.spin_exposure, lbl_gain, self.spin_gain):
+                      lbl_exposure, self.spin_exposure, lbl_gain, self.spin_gain,
+                      lbl_trigger, self.combo_trigger):
                 w.setVisible(kind == "gxipy")
             if kind == "gxipy" and self.combo_cam.count() == 0:
                 self._search_cameras()
@@ -1167,6 +1181,36 @@ class LSFTControlWidget(QWidget):
         if path:
             self.edit_out.setText(path)
 
+    def _use_galvo_trigger(self) -> bool:
+        """Let the galvo board trigger the camera; False (and why) if not."""
+        if self.galvo is None:
+            show_info("Trigger is set to Galvo, but no galvo board is connected.")
+            return False
+        if not self.galvo.can_trigger:
+            show_info("The galvo firmware cannot trigger the camera yet. Flash "
+                      "the current one, or set Trigger to Software.")
+            return False
+        if not (self.chk_auto_galvo.isChecked() or self._sheet_running):
+            show_info("Trigger is set to Galvo, but the light sheet is off. "
+                      "Tick 'Light sheet on during the scan' or switch it on.")
+            return False
+        sheet = self._sheet_kwargs()
+        hz = round(min(sheet["hz"], sheet_max_hz(sheet["width"], sheet["rounding"])), 2)
+        if hz <= 0:
+            show_info("Trigger is set to Galvo, but the light sheet has no length.")
+            return False
+        try:
+            exposure = whole_sweeps(self.spin_exposure.value() / 1000, hz)
+            self.source.set_exposure(exposure * 1e6)
+            self.source.use_trigger(self.galvo.trigger_frame)
+        except Exception as e:  # noqa: BLE001
+            show_info(f"Galvo trigger could not be set up: {e}")
+            return False
+        self.spin_exposure.blockSignals(True)
+        self.spin_exposure.setValue(exposure * 1000)
+        self.spin_exposure.blockSignals(False)
+        return True
+
     def _start_acquire(self):
         if self.controller is None or self.source is None:
             show_info("Connect both the ESP32 and the camera first.")
@@ -1202,6 +1246,10 @@ class LSFTControlWidget(QWidget):
             transpose=self.chk_transpose.isChecked(),
         )
         self._stop_live()  # the scan needs the camera to itself
+        self._galvo_triggered = (self.combo_source.currentData() == "gxipy"
+                                 and self.combo_trigger.currentData() == "galvo")
+        if self._galvo_triggered and not self._use_galvo_trigger():
+            return
         self._reconstruct_after = self.chk_reconstruct.isChecked()
         self._acq_params = params
 
@@ -1224,6 +1272,11 @@ class LSFTControlWidget(QWidget):
         # With auto light sheet the acquisition switched the sweep off again.
         if self._acq_params.get("auto_galvo") and self.galvo is not None:
             self._set_sheet_state("rest")
+        if self._galvo_triggered and self.source is not None:
+            try:
+                self.source.use_trigger(None)  # live view needs no sheet
+            except Exception as e:  # noqa: BLE001 - e.g. cable pulled
+                show_info(f"Camera: {e}")
 
     def _on_finished(self, result):
         self.progress_bar.setVisible(False)

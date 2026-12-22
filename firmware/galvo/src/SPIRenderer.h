@@ -155,6 +155,15 @@ static inline float sheetMaxHz(int width, float round)
   return GALVO_MAX_SLEW_CODES_PER_MS * 1000.0f / (sheetPeakSlope(round) * width * 0.5f);
 }
 
+// ---------------------------------------------------------------------------
+// Camera trigger in light-sheet mode (/trig_act): one pulse on the FRAME
+// output at the start of the next sweep (phase 0, one end of the sheet), then
+// nothing until the next request. A sweep start seen later than
+// SHEET_TRIG_LATE_US -- serial was being handled -- is skipped for the next
+// one, so the pulse always marks the same point of the sweep.
+// ---------------------------------------------------------------------------
+#define SHEET_TRIG_LATE_US 200
+
 typedef struct spi_device_t *spi_device_handle_t; ///< Handle for a device on a SPI bus
 
 class SPIRenderer
@@ -198,6 +207,9 @@ private:
   int sheetOther = GALVO_CODE_ZERO_V;
   int64_t sheetT0 = 0;
   float sheetPhase = 0.25f;
+  int trigPulseUs = 0;       // armed: length of the pulse to send, 0 = idle
+  int64_t trigClearUs = 0;   // pulse running: when to end it, 0 = none
+  void  triggerTick(int64_t now, bool sweepStart);
 
   // Point cloud mode
   std::vector<uint16_t> pointCloudX;
@@ -220,6 +232,9 @@ public:
   // the main loop can read serial in between.
   void setSheet(int axis, int centre, int width, float hz, float round, int other);
   void sweepFor(uint32_t budgetUs);
+  // One pulse on the FRAME output at the next sweep start (see above).
+  void armSheetTrigger(int pulseUs);
+  void cancelSheetTrigger();
   
   // Point cloud methods
   void clearPointCloud();

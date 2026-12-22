@@ -119,3 +119,11 @@ ImSwitch and Galaxy Viewer first.
 Every image is triggered after the capillary has stopped turning. Start with
 4 x 4 binning: the volume needs the image width squared, so a full 3088 x 2064
 image would make a volume of about 80 GB.
+
+### Trigger from the galvo
+
+With **Trigger: Galvo (start of a sweep)** the galvo board starts every image of
+a scan at the same point of the light-sheet sweep, and the exposure is set to
+whole sweeps. It needs the current galvo firmware and a cable, see
+[firmware/PINOUT.md](firmware/PINOUT.md) under "Camera trigger". Tested in
+simulation only.

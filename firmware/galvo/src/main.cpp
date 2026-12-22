@@ -383,6 +383,27 @@ void handleJSON(const String &jsonString) {
     return;
   }
 
+  // Handle /trig_act: one camera trigger at the start of the next sweep.
+  // {"task":"/trig_act","PULSE":100}
+  // The pulse (PULSE us, 10..1000) appears on the FRAME output. Answered at
+  // once, before the pulse. Refused unless the light sheet is sweeping.
+  if (strcmp(task, "/trig_act") == 0) {
+    int qid = doc["qid"] | 0;
+    int pulse = doc["PULSE"] | 100;
+    if (pulse < 10) pulse = 10;
+    if (pulse > 1000) pulse = 1000;
+    bool ok = SHEET && SHEET_HZ > 0.0f;
+    if (ok) {
+      renderer->armSheetTrigger(pulse);
+      Serial.print("++\n{\"task\":\"/trig_act\",\"status\":\"success\"");
+    } else {
+      Serial.print("++\n{\"task\":\"/trig_act\",\"status\":\"error\",\"info\":\"light sheet is not sweeping\"");
+    }
+    if (qid != 0) { Serial.print(",\"qid\":"); Serial.print(qid); }
+    Serial.println("}\n--");
+    return;
+  }
+
   // Handle /galvo_get command
   // {"task":"/galvo_get", "qid":1}
   if (strcmp(task, "/galvo_get") == 0) {
@@ -438,6 +459,7 @@ void handleJSON(const String &jsonString) {
     Serial.print(SHEET_HZ, 2);
     Serial.print(",\"SHEET_ROUND\":");
     Serial.print(SHEET_ROUND, 2);
+    Serial.print(",\"TRIG_ACT\":1");  // this firmware knows /trig_act
     Serial.print(",\"DAC_ZERO\":");
     Serial.print(GALVO_CODE_ZERO_V);
     Serial.print(",\"DAC_POS_5V\":");
@@ -642,6 +664,8 @@ void app_main()
   while (1) {
     // Process any incoming serial commands
     processSerial();
+
+    if (!SHEET) renderer->cancelSheetTrigger();
 
     if (SINGLE) {
       // In SINGLE mode, set galvos to stationary position

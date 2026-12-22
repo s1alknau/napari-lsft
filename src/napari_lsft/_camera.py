@@ -186,8 +186,8 @@ def list_daheng_cameras() -> list:
 class GxipySource(FrameSource):
     """Grab frames straight from a Daheng camera (Galaxy SDK, no ImSwitch).
 
-    Every frame is triggered by software: exposure starts when
-    :meth:`get_frame` is called. A free-running camera would hand out a
+    Every frame is triggered, by software unless :meth:`use_trigger` says
+    otherwise: exposure starts after :meth:`get_frame` is called. A free-running camera would hand out a
     buffered frame instead, possibly exposed before the capillary had turned
     to the current angle.
 
@@ -213,6 +213,7 @@ class GxipySource(FrameSource):
         self._cam = None
         self._features = None
         self._lock = threading.RLock()
+        self._fire = None  # asks for an external pulse; None = by software
 
     # ---- features ----
     def _set(self, kind: str, name: str, value, required: bool = False) -> bool:
@@ -252,6 +253,32 @@ class GxipySource(FrameSource):
             self.gain_db = min(max(float(db), lo), hi)
             self._set("float", "Gain", self.gain_db, required=True)
         return self.gain_db
+
+    def use_trigger(self, fire=None, line: str = "Line2") -> None:
+        """Choose what starts the exposure.
+
+        ``fire`` is called for every frame and must lead to one rising edge on
+        the camera input ``line``; None goes back to the software trigger.
+        Line2 (pin 5, ground on pin 2) takes the galvo board's 3.3 V. Line0
+        does not: it needs at least 5 V.
+        """
+        with self._lock:
+            if self._cam is None:
+                raise RuntimeError("The Daheng camera is not connected.")
+            self._cam.stream_off()
+            try:
+                if fire is not None:
+                    self._set("enum", "LineSelector", line, required=True)
+                    self._set("enum", "LineMode", "Input")
+                    self._set("bool", "LineInverter", False)
+                    self._set("enum", "TriggerSource", line, required=True)
+                    self._set("enum", "TriggerActivation", "RisingEdge")
+                    self._set("float", "TriggerDelay", 0.0)
+                else:
+                    self._set("enum", "TriggerSource", "Software", required=True)
+                self._fire = fire
+            finally:
+                self._cam.stream_on()
 
     # ---- life cycle ----
     def open(self):
@@ -329,11 +356,19 @@ class GxipySource(FrameSource):
             timeout = int((self.exposure_us or 0) / 1000 + 2000)
             for _ in range(3):  # a frame can arrive incomplete over USB
                 stream.flush_queue()
-                self._features.get_command_feature("TriggerSoftware").send_command()
+                if self._fire is not None:
+                    self._fire()
+                else:
+                    self._features.get_command_feature("TriggerSoftware").send_command()
                 raw = stream.get_image(timeout)
                 arr = None if raw is None else raw.get_numpy_array()
                 if arr is not None:
                     return np.array(arr)  # the SDK's own array is read-only
+                if raw is None and self._fire is not None:
+                    raise RuntimeError(
+                        f"{self.model}: no image after the galvo trigger. Check "
+                        "the cable from the galvo board's Frame socket to camera "
+                        "pin 5 (Line2) and pin 2 (GND).")
             raise RuntimeError(
                 f"{self.model}: no complete image after 3 tries. Check that it "
                 "is on a USB 3 port, with a good cable.")
@@ -342,6 +377,7 @@ class GxipySource(FrameSource):
         with self._lock:
             cam, self._cam = self._cam, None
             self._features = None
+            self._fire = None
             if cam is not None:
                 for step in (cam.stream_off, cam.close_device):
                     try:

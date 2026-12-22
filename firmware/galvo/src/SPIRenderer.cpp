@@ -226,6 +226,38 @@ void SPIRenderer::setSheet(int axis, int centre, int width, float hz, float roun
   sheetPhase = 0.25f;  // start at the centre of the rising slope
 }
 
+void SPIRenderer::armSheetTrigger(int pulseUs)
+{
+  trigPulseUs = pulseUs;
+}
+
+void SPIRenderer::cancelSheetTrigger()
+{
+  trigPulseUs = 0;
+  if (trigClearUs)
+  {
+    gpio_set_level((gpio_num_t)PIN_NUM_TRIG_FRAME, 0);
+    trigClearUs = 0;
+  }
+}
+
+// Called for every point of the sweep; never waits, so a pulse does not
+// disturb the waveform.
+void SPIRenderer::triggerTick(int64_t now, bool sweepStart)
+{
+  if (trigClearUs && now >= trigClearUs)
+  {
+    gpio_set_level((gpio_num_t)PIN_NUM_TRIG_FRAME, 0);
+    trigClearUs = 0;
+  }
+  if (sweepStart && trigPulseUs && !trigClearUs)
+  {
+    gpio_set_level((gpio_num_t)PIN_NUM_TRIG_FRAME, 1);
+    trigClearUs = now + trigPulseUs;
+    trigPulseUs = 0;
+  }
+}
+
 void SPIRenderer::sweepFor(uint32_t budgetUs)
 {
   const int64_t start = esp_timer_get_time();
@@ -238,12 +270,18 @@ void SPIRenderer::sweepFor(uint32_t budgetUs)
     int64_t now = esp_timer_get_time();
     sheetPhase += (float)(now - sheetT0) * 1e-6f * sheetHz;
     sheetT0 = now;
+    bool wrapped = sheetPhase >= 1.0f;
     sheetPhase -= floorf(sheetPhase);
     int code = sheetCentre + (int)lroundf(half * sheetWave(sheetPhase, sheetRound));
     if (sheetAxis)
       sendCodes(sheetOther, code);
     else
       sendCodes(code, sheetOther);
+    // Only now is the mirror told to be there: after a pause sendCodes()
+    // has to ramp, and the time that takes counts as being late.
+    int64_t done = esp_timer_get_time();
+    float late = sheetPhase + (float)(done - now) * 1e-6f * sheetHz;
+    triggerTick(done, wrapped && late < SHEET_TRIG_LATE_US * 1e-6f * sheetHz);
   } while (esp_timer_get_time() - start < (int64_t)budgetUs);
 }
 

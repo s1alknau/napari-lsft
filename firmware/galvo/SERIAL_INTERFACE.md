@@ -104,6 +104,17 @@ Retrieves the current galvo scanner parameters.
 --
 ```
 
+### 4. Trigger the Camera - `/trig_act`
+
+One pulse on the FRAME output at the start of the next light-sheet sweep.
+Answered at once, before the pulse. Only while `/sheet_act` is sweeping,
+otherwise `"status":"error"`. `PULSE` is its length in us (10..1000, default
+100). `/galvo_get` reports `"TRIG_ACT":1` if the firmware knows the command.
+
+```json
+{"task":"/trig_act","PULSE":100,"qid":1}
+```
+
 ## Error Responses
 
 **JSON Parse Error:**

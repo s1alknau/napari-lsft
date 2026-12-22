@@ -24,6 +24,8 @@ class FakeCamera:
                            Width=640, Height=480, PixelFormat="Mono8",
                            AcquisitionMode="Continuous", TriggerSelector="FrameStart",
                            TriggerMode="Off", TriggerSource="Line0",
+                           TriggerActivation="FallingEdge", TriggerDelay=5.0,
+                           LineSelector="Line0", LineMode="Output",
                            ExposureTime=10000.0, Gain=0.0)
         self.scene = 0          # what the sample looks like right now
         self.queue = [999]      # an old frame waiting in the buffer
@@ -66,8 +68,16 @@ class FakeCamera:
 
             def send_command(self):
                 assert name == "TriggerSoftware" and cam.streaming
-                cam.queue.append(cam.scene)
+                if cam.values["TriggerSource"] == "Software":
+                    cam.queue.append(cam.scene)
         return Feature()
+
+    def pulse(self):
+        """A rising edge on Line2, as the galvo board sends it."""
+        v = self.values
+        if (self.streaming and v["TriggerSource"] == v["LineSelector"] == "Line2"
+                and v["LineMode"] == "Input" and v["TriggerActivation"] == "RisingEdge"):
+            self.queue.append(self.scene)
 
     get_int_feature = get_float_feature = get_enum_feature = _feature
     get_bool_feature = get_command_feature = _feature
@@ -147,6 +157,23 @@ def test_daheng_source():
         cam.drop = 0
         src.get_frame()
         assert cam.timeouts[-1] == 3000  # long enough for a 1 s exposure
+        # galvo trigger: one pulse asked for per frame, none by software
+        asked = []
+        src.use_trigger(lambda: (asked.append(1), cam.pulse()))
+        for scene in (11, 12):
+            cam.scene = scene
+            assert src.get_frame()[0, 0] == scene
+        assert len(asked) == 2 and cam.values["TriggerDelay"] == 0
+        src.use_trigger(lambda: None)  # cable missing
+        try:
+            src.get_frame()
+            raise AssertionError("expected an error")
+        except RuntimeError as e:
+            assert "Check the cable" in str(e)
+        src.use_trigger(None)
+        cam.scene = 13
+        assert src.get_frame()[0, 0] == 13
+
         src.close()
         assert cam.closed and not cam.streaming
 
@@ -163,6 +190,21 @@ def test_daheng_source():
             sys.modules["gxipy"] = saved
 
 
+def test_whole_sweeps():
+    from napari_lsft._galvo import whole_sweeps
+    assert whole_sweeps(0.050, 200) == 0.050
+    assert whole_sweeps(0.0123, 200) == 0.010
+    assert whole_sweeps(0.0001, 200) == 0.005  # at least one sweep
+    assert whole_sweeps(1.0, 7) == 1.0
+    assert whole_sweeps(1.0, 7.5) == 7 / 7.5  # never longer than allowed
+    try:
+        whole_sweeps(0.05, 0.5)
+        raise AssertionError("expected an error")
+    except ValueError:
+        pass
+
+
 if __name__ == "__main__":
     test_daheng_source()
+    test_whole_sweeps()
     print("ok")
