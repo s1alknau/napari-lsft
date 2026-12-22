@@ -30,7 +30,8 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
-from ._reconstruction import estimate_rotation_axis, gpu_name, reconstruct_volume
+from ._reconstruction import (display_limits, estimate_rotation_axis, gpu_name,
+                              reconstruct_volume)
 from ._style import (Collapsible, build_panel, button, finish_panel, form_widget,
                      label)
 from ._tooltips import slow_tooltips
@@ -665,7 +666,9 @@ class LSFTReconstructionWidget(QWidget):
             name="LSFT Reconstruction",
             rendering="mip",
             colormap="magma",
+            contrast_limits=display_limits(volume),
         )
+        layer.contrast_limits_range = (0, 1)  # the slider's full travel
 
         # Switch to 3D view
         if self.viewer.dims.ndisplay != 3:

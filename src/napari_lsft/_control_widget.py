@@ -44,7 +44,7 @@ from ._galvo import (DAC_CODE_MAX, DAC_CODE_MIN, DAC_FULL_CODE,
                      SHEET_SHAPES, length_to_width, mm_to_code,
                      sheet_geometry, sheet_max_hz, sheet_uniform_fraction)
 from ._hardware import ESP32Controller, ESP32NotAvailable
-from ._reconstruction import reconstruct_volume
+from ._reconstruction import display_limits, reconstruct_volume
 from ._style import (Collapsible, build_panel, button, finish_panel, form_widget,
                      label, set_role, status_text)
 from ._tooltips import slow_tooltips
@@ -1009,8 +1009,10 @@ class LSFTControlWidget(QWidget):
             show_info(f"Axis {info.get('axis_offset_px', 0):+.2f} px, tilt "
                       f"{info.get('axis_tilt_px_per_row', 0):+.4f} px/row; "
                       f"{info.get('wobble', '')}")
-            self.viewer.add_image(volume, name="LSFT Reconstruction",
-                                  rendering="mip", colormap="magma")
+            layer = self.viewer.add_image(
+                volume, name="LSFT Reconstruction", rendering="mip",
+                colormap="magma", contrast_limits=display_limits(volume))
+            layer.contrast_limits_range = (0, 1)  # the slider's full travel
             if self.viewer.dims.ndisplay != 3:
                 self.viewer.dims.ndisplay = 3
             show_info(f"Done: raw {result.shape} -> volume {volume.shape}")

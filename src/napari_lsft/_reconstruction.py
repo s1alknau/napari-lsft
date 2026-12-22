@@ -736,6 +736,25 @@ def reconstruct_volume_fusion(
     return f.astype(np.float32)
 
 
+def display_limits(volume):
+    """Contrast limits that show the sample and keep the noise dark.
+
+    Splits the voxels into background and sample (Otsu); black is just above
+    the background's noise, white the sample's brightest 0.5 %. For display
+    only -- the volume itself is not changed.
+    """
+    from skimage.filters import threshold_otsu
+
+    v = volume[volume > 0]
+    if v.size < 2 or v.min() == v.max():
+        return 0.0, 1.0
+    t = threshold_otsu(v)
+    back, sample = v[v <= t], v[v > t]
+    lo = min(float(back.mean() + 2 * back.std()), float(t))
+    hi = float(np.percentile(sample, 99.5))
+    return (lo, hi) if hi > lo else (0.0, float(v.max()))
+
+
 class _Progress:
     """One bar (0-1000) over the steps of a reconstruction, each named.
 
@@ -1575,10 +1594,13 @@ def reconstruct_volume(
     if post_filter_sigma > 0:
         volume = gaussian_filter(volume, sigma=post_filter_sigma)
 
-    # Normalize to [0, 1]
-    vmin, vmax = np.percentile(volume[volume > 0], [1, 99]) if np.any(volume > 0) else (0, 1)
-    if vmax > vmin:
-        volume = np.clip((volume - vmin) / (vmax - vmin), 0, 1)
+    # Scale to [0, 1] by the maximum, clipping nothing: a sample often fills
+    # only a few percent of the volume, so a cut at a percentile of all voxels
+    # flattens the sample's own bright structures.
+    volume = np.clip(volume, 0, None)
+    top = float(volume.max())
+    if top > 0:
+        volume = volume / top
 
     prog.done()
     return volume
