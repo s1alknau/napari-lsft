@@ -58,6 +58,7 @@ Find the symptom, try the fixes from top to bottom, and **change one thing at a 
 | Focus blurred everywhere | Lens reversed, or glass dirty | Focus lens: curved side to the galvo. Collimator: flat side to the fibre |
 | Sheet gets darker at the ends | Sweep longer than the lens passes | Stay below ±3° (about 5 mm) |
 | Alignment lost after tightening | Screws tightened unevenly | Tighten in turns, check again |
+| Hood does not close, or light escapes at the cables | Old hood `haube_s6` (slots too narrow, roof too low), or no foam in the slots | Print `haube_s7`, [step 13](hardware/lsft-adapter/README.md#step-13--fit-the-hood) |
 
 ## Chamber and capillary
 

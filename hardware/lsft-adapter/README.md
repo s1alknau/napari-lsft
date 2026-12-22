@@ -6,7 +6,7 @@ The adapter holds the whole light path on one 127.5 × 85.5 mm plate that drops 
 
 *Assembly in the order of this guide. [Still image with all part names](images/01_overview_exploded.png).*
 
-> **Status:** this guide describes CAD revision 6e. Parts of this set have not been printed and tested together yet, see [Open points](#open-points).
+> **Status:** this guide describes CAD revision 6f. Parts of this set have not been printed and tested together yet, see [Open points](#open-points).
 
 The electronics are in the [galvo box](../galvo-box/README.md). If something does not work, see [Troubleshooting](../../TROUBLESHOOTING.md).
 
@@ -26,7 +26,7 @@ The files are in [`stl/`](stl/). Turn each part as listed. Use tree supports whe
 |---|---|---|---|---|
 | `grundplatte_s6c.stl` | Base plate | underside | none | 1 |
 | `galvohalter_s7.stl` | Galvo holder | underside of the floor | none | 1 |
-| `haube_s6.stl` | Hood, **black** and light-tight | roof | none | 1 |
+| `haube_s7.stl` | Hood, **black** and light-tight | roof | none | 1 |
 | `probenraum_s4c.stl` | Sample chamber, **PETG, ≥ 4 walls, 100 % infill** | top side | none | 1 |
 | `dichtring_halter.stl` | Seal holder | flat | none | 2 |
 | `lagerbuchse_innen.stl` | Inner capillary bush | standing | none | 1 |
@@ -69,7 +69,7 @@ The files are in [`stl/`](stl/). Turn each part as listed. Use tree supports whe
 
 The M3 screws cut their own thread in Ø2.8 mm holes: start them straight and tighten gently.
 
-Also needed: superglue, silicone grease, thin epoxy or clear lacquer, black foam, washers for M3 and M4 (0.5 mm), drills Ø5.0 and Ø3.6 for use **by hand**.
+Also needed: superglue, silicone grease, thin epoxy or clear lacquer, black foam (about 7 mm thick, two pieces of 26 × 32 mm), washers for M3 and M4 (0.5 mm), drills Ø5.0 and Ø3.6 for use **by hand**.
 
 ---
 
@@ -223,8 +223,9 @@ Expected: about 180 µm thick (FWHM), over a length of about 2.6 mm.
 ![Hood](images/11_hood.png)
 
 1. Place the four hood magnets on the plate magnets, so that they attract. Put glue on top and press the hood down. Let it set.
-2. Plug in the galvo cables. They leave through the two slots, which are open at the bottom.
-3. Close the remaining gaps with black foam.
+2. Plug in both galvo cables and lead them straight out for the first 30 mm. Bend them only after that.
+3. Lower the hood over the cables. Both slots are open at the bottom, so nothing has to be unplugged. The rim must sit flat on the plate all round.
+4. Slit two pieces of black foam (26 × 32 mm), put them around the cables and press them into the slot collars.
 
 The magnets are not symmetrical, so the hood fits only one way round.
 
@@ -241,6 +242,7 @@ The magnets are not symmetrical, so the hood fits only one way round.
 
 ## Open points
 
-- Revision 6e (seals, bushes, slotted galvo holder) has not been tested as a complete set.
+- Revision 6f (seals, bushes, slotted galvo holder, new hood) has not been tested as a complete set.
+- The hood is laid out from photos of the galvo connectors (±1–2 mm). It has not been printed yet.
 - Sheet thickness, sheet length and travel per degree come from a ray trace, not from a measurement.
 - The objective is not chosen yet. It needs at least 3 mm working distance, and its tip must fit into 16 × 16 mm.
