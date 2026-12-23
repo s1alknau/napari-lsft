@@ -4,7 +4,7 @@ Everything you have to buy for the LSFT adapter and the galvo box. What you prin
 
 > **Prices** are from December 2026, without shipping. "net" = VAT is added. The shops are examples, equivalent parts work too. Check price and dimensions before you order.
 
-**Rough total:** about €625 with VAT, plus about €200 for the camera. Not included: lasers, UC2 galvo board, objective and every line without a price.
+**Rough total:** about €530 with VAT, plus about €200 for the camera. Not included: lasers, fibre and UC2 galvo board (price on request), the objective and every line without a price.
 
 ## Optics
 
@@ -12,12 +12,12 @@ Everything you have to buy for the LSFT adapter and the galvo box. What you prin
 |---|---|---|---|
 | Collimator lens AC064-013-A (f = 13 mm, Ø6.35 mm) | 1 | €51.70 net | [Thorlabs](https://www.thorlabs.com/item/AC064-013-A) |
 | Focus lens AC127-025-A (f = 25 mm, Ø12.7 mm) | 1 | €58.93 net | [Thorlabs](https://www.thorlabs.com/item/AC127-025-A) |
-| Multimode fibre, NA 0.22, FC/PC, e.g. M43L01 (105 µm core, 1 m) ¹ | 1 | €81.73 net | [Thorlabs](https://www.thorlabs.com/item/M43L01) |
+| Multimode fibre, NA 0.22, FC/PC ¹ | 1 | on request | [openUC2](https://openuc2.com/) |
 | FC flange socket, metal, to screw on ² | 1 | €2.09 net | [fiber24](https://shop.fiber24.net/FOAD-F2-SM-FL-SX-M-FCU-FCU/de) |
-| Lasers with fibre output and 3.3 V control input | up to 4 | – | depends on the wavelengths you need |
+| Lasers with fibre output and 3.3 V control input (405, 488, 532, 632 nm) | up to 4 | on request | [openUC2](https://openuc2.com/) |
 | Objective, ≥ 3 mm working distance, tip within 16 × 16 mm | 1 | – | not chosen yet |
 
-¹ The laser must fit the fibre. The sheet thickness was calculated for a 105 µm core, a thicker core makes the sheet thicker.<br>
+¹ The laser must fit the fibre. The sheet thickness was calculated for a 105 µm core, a thicker core makes the sheet thicker. A fibre from stock with these values is the [Thorlabs M43L01](https://www.thorlabs.com/item/M43L01) (€81.73 net, 1 m), not tested here.<br>
 ² The fibre holder was made for a square flange of 14.5 × 14.5 mm with holes 9.5 mm apart. The shop does not state these dimensions, ask first.
 
 ## Sample chamber
@@ -37,7 +37,7 @@ Everything you have to buy for the LSFT adapter and the galvo box. What you prin
 | Component | Qty | Price | Source |
 |---|---|---|---|
 | Galvo set 40K-HT: two-axis block and two drivers, with ±24 V supply ⁵ | 1 | €303.99 | [AliExpress](https://de.aliexpress.com/item/1005010046890873.html) |
-| UC2 galvo board (with XIAO ESP32-S3) ⁶ | 1 | – | [openUC2 documentation](https://docs.openuc2.com/dev/hw/electronics/galvo-interface/) |
+| UC2 galvo board (with XIAO ESP32-S3) ⁶ | 1 | on request | [openUC2](https://openuc2.com/) |
 | ESP32 NodeMCU, 38 pin, WROOM-32 | 1 | €6.80 | [BerryBase](https://www.berrybase.de/en/esp32-nodemcu-development-board) |
 | OSOYOO breakout board for the 38-pin ESP32 | 1 | €19.99 | [Amazon](https://www.amazon.de/dp/B0DZ26SPDJ) |
 | Stepper motor 28BYJ-48 (5 V) with ULN2003 driver | 1 | €2.20 | [BerryBase](https://www.berrybase.de/en/28byj-48-stepper-motor-5v-dc-uln2003a-driver-board) |
@@ -47,7 +47,7 @@ Everything you have to buy for the LSFT adapter and the galvo box. What you prin
 | Mains cable, wires, USB cables for both boards | – | – | any |
 
 ⁵ Ask the seller whether the variant you choose includes the supply.<br>
-⁶ Not in the openUC2 shop in December 2026. Ask [openUC2](https://openuc2.com/) for the price.<br>
+⁶ Not in the online shop. Description: [openUC2 documentation](https://docs.openuc2.com/dev/hw/electronics/galvo-interface/).<br>
 ⁷ Set it to 12 V with a multimeter **before** you connect the board.<br>
 ⁸ Choose the fan for the voltage you connect it to.
 
