@@ -137,6 +137,21 @@ def test_objective_blur_keeps_the_outermost_rows():
     assert match(vol[1.5], truth) > match(vol[0.0], truth)
 
 
+@pytest.mark.parametrize("error, restart", [
+    ("CUDA_ERROR_ILLEGAL_ADDRESS: an illegal memory access", True),
+    ("Out of memory allocating 512 bytes", False)])
+def test_gpu_error_says_what_to_do(monkeypatch, error, restart):
+    from napari_lsft._reconstruction import fusion
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(error)
+    monkeypatch.setattr(fusion, "import_cupy", lambda: object())
+    monkeypatch.setattr(fusion, "fuse_on_gpu", fail)
+    with pytest.raises(RuntimeError, match="GPU fusion failed") as caught:
+        reconstruct_volume(scan(20), 0, 360, fusion=fusion_settings("gpu"))
+    assert ("restart napari" in str(caught.value)) == restart
+
+
 def test_settings_follow_the_downsampling():
     """Everything is given in full-resolution pixels, whatever the size."""
     half = FusionSettings(sheet_fwhm_px=8, optics=Optics(

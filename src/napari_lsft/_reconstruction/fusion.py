@@ -122,6 +122,13 @@ def fuse_volume(
     return result
 
 
+def _gpu_lost(error: Exception) -> bool:
+    """After these errors CUDA refuses all further work in this process."""
+    return any(name in str(error).upper().replace(" ", "_") for name in (
+        "ILLEGAL_ADDRESS", "LAUNCH_FAILED", "LAUNCH_TIMEOUT", "CONTEXT_IS_DESTROYED",
+        "HARDWARE_STACK_ERROR", "ECC_UNCORRECTABLE", "CUDA_ERROR_UNKNOWN"))
+
+
 def _try_gpu(g, angles, offset, sheet_sigma, init, settings, reverse_rotation,
              scatter, report, progress_callback) -> Optional[np.ndarray]:
     """The result, or None if the CPU has to do it (only with "auto")."""
@@ -139,8 +146,12 @@ def _try_gpu(g, angles, offset, sheet_sigma, init, settings, reverse_rotation,
         if chosen:
             # Say so instead of a CPU run that drops half the model and
             # takes hours.
-            raise RuntimeError(f"GPU fusion failed ({type(e).__name__}: {e}). "
-                               "Choose CPU to run without the GPU.") from e
+            advice = "Choose CPU to run without the GPU."
+            if _gpu_lost(e):
+                advice = ("The graphics driver stopped the calculation. The GPU "
+                          "stays blocked until napari is restarted: save your "
+                          "layers, restart napari and try again, or choose CPU.")
+            raise RuntimeError(f"GPU fusion failed ({type(e).__name__}: {e}). {advice}") from e
         report["device"] = f"CPU (GPU failed: {type(e).__name__})"
         return None
     report["device"] = f"GPU ({gpu_name()})"
