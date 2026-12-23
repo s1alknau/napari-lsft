@@ -9,7 +9,7 @@ import numpy as np
 
 from napari_lsft._acquire import acquire_stack
 from napari_lsft._devices.camera import make_frame_source
-from napari_lsft._devices.scene import FIELD_PX, PX_UM
+from napari_lsft._devices.scene import FIELD_PX, PX_UM, SceneRig
 from napari_lsft._devices.stage import SimulatedStage, autofocus
 
 
@@ -122,3 +122,12 @@ if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
             print("ok", name, fn() or "")
+
+
+def test_nothing_stands_at_the_edge_of_a_scan():
+    """A coordinate cross reached one column into the image; in the volume
+    that became a dashed ring around the capillary."""
+    rig = SceneRig(noise=0)
+    for y in (0.0, 1400.0, -1400.0):
+        image = rig.render(0.0, y, 30.0)
+        assert image[:, :3].max() < 0.01 and image[:, -3:].max() < 0.01

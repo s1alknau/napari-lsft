@@ -56,15 +56,17 @@ def _flat_targets(rng) -> dict:
         img = Image.new("L", (n, n))
         return img, ImageDraw.Draw(img)
 
-    # Crosses with coordinates, except where the capillary is.
+    # Crosses with coordinates, except where the capillary is. The arms are
+    # short enough to stay out of a scan's image, which ends 20 um before the
+    # crosses at +-500: one standing column there becomes a ring in the volume.
     img, draw = canvas()
     for x in range(-2000, 2001, 500):
         for y in range(-2000, 2001, 500):
             if x == 0:
                 continue
             u, v = px(x, y)
-            draw.line((u - 5, v, u + 5, v), fill=70)
-            draw.line((u, v - 5, u, v + 5), fill=70)
+            draw.line((u - 3, v, u + 3, v), fill=70)
+            draw.line((u, v - 3, u, v + 3), fill=70)
             # Text on the side away from the capillary: what stands still
             # in the image of a scan makes streaks in the volume.
             text = f"{x}, {y}"
