@@ -67,5 +67,10 @@ the same.
 - The DAC limits exist twice, in `_devices/galvo.py` and in the galvo firmware
   (`firmware/galvo/src`). Change both.
 - `firmware/tools/galvo` uses `_devices/galvo.py`.
+- After some GPU errors CUDA refuses all further work in the same process. The
+  panel therefore runs the fusion in a process of its own
+  (`_reconstruction/own_process.py`) and starts it once more after a crash. Do
+  not calculate on the GPU in napari's process. In scripts:
+  `reconstruct_volume(..., own_process=True)`.
 - Closing a port switches nothing off. Lasers and mirrors must be told first,
   see `disconnect_lsft` and `disconnect_galvo` in `_panels/boards.py`.

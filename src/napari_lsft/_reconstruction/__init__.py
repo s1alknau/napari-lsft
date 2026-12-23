@@ -27,6 +27,7 @@ Files
 - ``direct``      direct reconstruction, slice by slice
 - ``fusion``      multi-view fusion: preparation and choice of device
 - ``fusion_cpu``, ``fusion_gpu``  the fusion itself
+- ``own_process`` the fusion in a process of its own, safe from GPU crashes
 - ``estimates``   scattered light and attenuation, measured in the data
 - ``settings``    the fusion's settings
 - ``progress``    one progress bar over all steps

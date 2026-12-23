@@ -12,6 +12,7 @@ from .common import angles_rad
 from .corrections import estimate_wobble, normalize_intensity
 from .direct import reconstruct_slice
 from .fusion import fuse_volume
+from .own_process import fuse_in_own_process
 from .progress import Progress
 from .settings import FusionSettings
 
@@ -35,6 +36,7 @@ def reconstruct_volume(
     reverse_rotation: bool = False,
     fusion: Optional[FusionSettings] = None,
     info: Optional[dict] = None,
+    own_process: bool = False,
 ) -> np.ndarray:
     """
     Reconstruct 3D volume from rotational light-sheet data.
@@ -89,6 +91,9 @@ def reconstruct_volume(
     info : dict, optional
         Filled with what was found and done: axis offset and tilt, the
         wobble and normalisation reports, the method and device.
+    own_process : bool
+        Run the fusion in a process of its own and once more if the GPU
+        crashes; without, such a crash blocks the GPU for the whole program.
 
     Returns
     -------
@@ -149,13 +154,20 @@ def reconstruct_volume(
         report["method"] = (
             f"fusion, sheet FWHM {float(fusion.sheet_fwhm_px):.1f} px, {fusion.iterations} passes, "
             f"TV {fusion.smoothing:g}{', accelerated' if fusion.accelerate else ''}")
-        volume = fuse_volume(
+
+        def callbacks(again=False):
+            note = " again after a GPU crash" if again else ""
+            return dict(
+                progress_callback=steps.step(
+                    "fusion", f"Multi-view fusion{note}, step", announce=again),
+                estimate_callback=steps.step(
+                    "attenuation", f"Estimating tissue attenuation{note}, test", announce=False))
+        job = (
             data, angles, offset, tilt,
             float(fusion.sheet_fwhm_px) * scale / 2.3548, volume,
-            fusion.scaled(scale), report, reverse_rotation, n_workers, scale=scale,
-            progress_callback=steps.step("fusion", "Multi-view fusion, step", announce=False),
-            estimate_callback=steps.step("attenuation", "Estimating tissue attenuation, test",
-                                         announce=False))
+            fusion.scaled(scale), report, reverse_rotation, n_workers, scale)
+        volume = (fuse_in_own_process(callbacks, *job) if own_process
+                  else fuse_volume(*job, **callbacks()))
 
     if post_filter_sigma > 0:
         volume = gaussian_filter(volume, sigma=post_filter_sigma)

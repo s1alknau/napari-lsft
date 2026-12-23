@@ -1,5 +1,8 @@
 """Reconstruction of simulated scans with a known answer."""
 
+import os
+import sys
+
 import numpy as np
 import pytest
 
@@ -149,7 +152,69 @@ def test_gpu_error_says_what_to_do(monkeypatch, error, restart):
     monkeypatch.setattr(fusion, "fuse_on_gpu", fail)
     with pytest.raises(RuntimeError, match="GPU fusion failed") as caught:
         reconstruct_volume(scan(20), 0, 360, fusion=fusion_settings("gpu"))
-    assert ("restart napari" in str(caught.value)) == restart
+    assert ("until this program is restarted" in str(caught.value)) == restart
+
+
+def crash_first(monkeypatch, times, code):
+    """Let the fusion's process end like after a GPU crash, ``times`` times."""
+    from napari_lsft._reconstruction import own_process
+    real, starts = own_process._command, []
+
+    def command(folder):
+        starts.append(1)
+        return ([sys.executable, "-c", code] if len(starts) <= times else real(folder))
+    monkeypatch.setattr(own_process, "_command", command)
+    return starts
+
+
+LOST = "import json, os; print(json.dumps({'error': 'ILLEGAL_ADDRESS'}), flush=True); os._exit(3)"
+DIED = "import os; os.abort()"  # no word, no exit code of ours
+
+
+def test_own_process_gives_the_same():
+    data, settings = scan(30), fusion_settings("cpu")
+    seen, infos = [], ({}, {})
+    here = reconstruct_volume(data, 0, 360, fusion=settings, info=infos[0])
+    there = reconstruct_volume(data, 0, 360, fusion=settings, info=infos[1], own_process=True,
+                               progress_callback=lambda i, n, text: seen.append(text))
+    assert np.array_equal(here, there) and infos[0] == infos[1]
+    assert any(text.startswith("Multi-view fusion, step:") for text in seen)
+
+
+@pytest.mark.parametrize("code", [LOST, DIED])
+def test_second_try_after_a_gpu_crash(monkeypatch, code):
+    starts = crash_first(monkeypatch, 1, code)
+    info, seen = {}, []
+    vol = reconstruct_volume(scan(30), 0, 360, fusion=fusion_settings("cpu"), info=info,
+                             own_process=True,
+                             progress_callback=lambda i, n, text: seen.append(text))
+    assert len(starts) == 2 and match(vol) > 0.9
+    assert "second try" in info["device"] and any("again after" in t for t in seen)
+
+
+def test_leftovers_of_killed_programs_are_removed(monkeypatch, tmp_path):
+    from napari_lsft._reconstruction import own_process
+    monkeypatch.setattr(own_process.tempfile, "gettempdir", lambda: str(tmp_path))
+    dead, alive = tmp_path / "napari-lsft-999999999-a", tmp_path / f"napari-lsft-{os.getpid()}-b"
+    other = tmp_path / "napari-lsft-notes"
+    for folder in (dead, alive, other):
+        folder.mkdir()
+    own_process._remove_leftovers()
+    assert not dead.exists() and alive.exists() and other.exists()
+
+
+def test_gives_up_after_two_gpu_crashes(monkeypatch):
+    starts = crash_first(monkeypatch, 9, LOST)
+    with pytest.raises(RuntimeError, match="crashed twice .ILLEGAL_ADDRESS"):
+        reconstruct_volume(scan(30), 0, 360, fusion=fusion_settings("cpu"), own_process=True)
+    assert len(starts) == 2
+
+
+def test_other_errors_are_not_tried_again(monkeypatch):
+    starts = crash_first(monkeypatch, 9, "raise ValueError('what is wrong')")
+    with pytest.raises(RuntimeError, match="what is wrong"):
+        reconstruct_volume(scan(30), 0, 360, fusion=fusion_settings("cpu"), own_process=True)
+    assert len(starts) == 1
 
 
 def test_settings_follow_the_downsampling():

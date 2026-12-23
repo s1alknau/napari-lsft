@@ -119,9 +119,12 @@ class LSFTReconstructionWidget(QWidget):
             return
         angle_start, angle_stop = self.data.angles()
         self._info = {}
+        fusion = self.method.fusion()
         params = dict(angle_start=angle_start, angle_stop=angle_stop,
                       **self.axis.params(), **self.output.params(),
-                      fusion=self.method.fusion(), info=self._info)
+                      fusion=fusion, info=self._info,
+                      # A GPU crash must not block the GPU for all of napari.
+                      own_process=fusion is not None and fusion.device != "cpu")
 
         self.progress.start()
         self.btn_reconstruct.setEnabled(False)
