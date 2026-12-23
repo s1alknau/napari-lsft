@@ -54,6 +54,22 @@ Also needed: 4 rubber feet (Ø ≤ 12 mm), 1 cable tie, about 22 M3 nuts. Tools:
 - **Board screw spins?** Use M3×8 instead of M3×5. The hole is 9 mm deep.
 - **PSU:** use only low heads (2 mm), a DIN 912 head makes the adapter rock. Before using a longer screw, check the maximum depth printed on the supply.
 
+## Optional accessory: USB hub
+
+Only needed if the PC has too few USB ports for the two boards and the camera.
+
+| Part | Why this one | Qty |
+|---|---|---|
+| Exsys EX-1184HMVS-2, 4-port USB 3.2 Gen 1 metal hub, with a power supply (5–24 V input, check whether one is included) | The USB plugs can be screwed down at the hub, so a moved cable does not disconnect the galvo board. This needs USB cables with matching locking screws. | 1 |
+
+It has not been tested with this setup yet.
+
+- **On the hub:** the LSFT board and the galvo board. **Not on the hub:** the camera. It needs a USB 3 port of its own on the PC.
+- Place the hub outside the box, on its own power supply. Do not feed it from the ±24 V supply.
+- Secure the cable at the galvo board as well, that plug has no screws.
+- **Switch on:** hub, connect in the plugin, ±24 V last. Switch off in reverse order. If the galvo board loses USB, it restarts and a mirror can stay deflected: switch the ±24 V off at once.
+- Keep each board on the same hub port, otherwise its COM number can change.
+
 ---
 
 ## Step 1 — Prepare the enclosure
