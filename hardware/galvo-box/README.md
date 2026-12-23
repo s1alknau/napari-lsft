@@ -33,7 +33,13 @@ The files in [`stl/`](stl/) are already in print orientation and fit a 256 mm be
 | `Adapter_ULN2003.stl` | Adapter plate for the ULN2003 stepper driver | 1 |
 | `Kabelblende_Netzteil_v2_2teilig.stl` | Two-part snap-in cable plate for the mains cable (both halves in one file) | 1 |
 
-## Hardware
+## Purchased parts
+
+Boards, galvo set, supply, fan and screws: see the [component list](../COMPONENTS.md) with quantities, prices and shops.
+
+## Screws
+
+Which screw goes where:
 
 | Joint | Screw | Counterpart | Qty |
 |---|---|---|---|
@@ -49,7 +55,7 @@ The files in [`stl/`](stl/) are already in print orientation and fit a 256 mm be
 | Shelf → enclosure ribs | ISO 4762 M3×12 | ISO 4032 nut in the nut trap | 4 |
 | Lid → enclosure | ISO 4762 M3×10 | ISO 4032 nut in the nut trap | 4 |
 
-Also needed: 4 rubber feet (Ø ≤ 12 mm), 1 cable tie, about 22 M3 nuts. Tools: 2.5 mm hex key, small screwdriver, tweezers.
+You need 30 M3 nuts in total. Tools: 2.5 mm hex key, small screwdriver, tweezers.
 
 - **Board screw spins?** Use M3×8 instead of M3×5. The hole is 9 mm deep.
 - **PSU:** use only low heads (2 mm), a DIN 912 head makes the adapter rock. Before using a longer screw, check the maximum depth printed on the supply.
@@ -60,7 +66,7 @@ Only needed if the PC has too few USB ports for the two boards and the camera.
 
 | Part | Why this one | Qty |
 |---|---|---|
-| Exsys EX-1184HMVS-2, 4-port USB 3.2 Gen 1 metal hub, with a power supply (5–24 V input, check whether one is included) | The USB plugs can be screwed down at the hub, so a moved cable does not disconnect the galvo board. This needs USB cables with matching locking screws. | 1 |
+| Exsys EX-1184HMVS-2, 4-port USB 3.2 Gen 1 metal hub (5–24 V input; dealers list a 12 V supply and a cable as included) | The USB plugs can be screwed down at the hub, so a moved cable does not disconnect the galvo board. This needs USB cables with matching locking screws. | 1 |
 
 It has not been tested with this setup yet.
 

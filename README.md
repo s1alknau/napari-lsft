@@ -10,6 +10,7 @@
 
 | | |
 |---|---|
+| Parts to buy, with prices | [Purchased components](hardware/COMPONENTS.md) |
 | Light path | [LSFT adapter: assembly and alignment](hardware/lsft-adapter/README.md) |
 | Electronics | [Galvo box: assembly](hardware/galvo-box/README.md) |
 | Wiring | [Pin and connector reference](firmware/PINOUT.md) |
