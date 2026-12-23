@@ -145,6 +145,7 @@ class SceneRig(SimulatedRig):
     """Camera, lasers and rotation axis of a rig looking at the test scene."""
 
     landmarks = LANDMARKS
+    light_sheet = "Simulation: test scene"
 
     def __init__(self, noise: float = 0.01, seed: int = 0, dtype=np.uint16):
         super().__init__(n_x=2, size=4, noise=noise, seed=seed, dtype=dtype)

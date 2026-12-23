@@ -24,7 +24,8 @@ from ._panels.recon_data import DataCard
 from ._panels.recon_method import MethodCard
 from ._panels.recon_output import OutputSettings
 from ._panels.recon_save import SaveCard
-from ._panels.style import Collapsible, build_panel, button, finish_panel, label
+from ._panels.style import (Collapsible, build_panel, button, finish_panel, label,
+                            status_text)
 from ._panels.tooltips import slow_tooltips
 from ._reconstruction import display_limits, reconstruct_volume
 
@@ -95,7 +96,12 @@ class LSFTReconstructionWidget(QWidget):
         self.save = SaveCard(napari_viewer)
         self.progress = ProgressDisplay(self)
         self.btn_reconstruct = button("Reconstruct", self.start, "primary")
+        self.lbl_result = label("", "hint")
         self._build_ui()
+        self.data.stack_changed.connect(self._stack_changed)
+        self.output.spin_downsample.valueChanged.connect(self._show_result_size)
+        self.output.spin_output_size.valueChanged.connect(self._show_result_size)
+        self._stack_changed()
         slow_tooltips(self)
 
     def _build_ui(self):
@@ -110,9 +116,31 @@ class LSFTReconstructionWidget(QWidget):
             layout.addWidget(card)
         layout.addStretch()
         # Always in reach, wherever the panel is scrolled to.
-        for w in (self.progress.bar, self.progress.text, self.btn_reconstruct):
+        for w in (self.lbl_result, self.progress.bar, self.progress.text, self.btn_reconstruct):
             footer.addWidget(w)
         finish_panel(content)
+
+    def _stack_changed(self):
+        self.method.follow_scan(self.data.light_sheet)
+        self._show_result_size()
+
+    def _show_result_size(self, *_):
+        """How large the volume gets, seen before the calculation starts."""
+        layer = self.data.layer
+        self.lbl_result.setVisible(layer is not None)
+        if layer is None:
+            return
+        frame = layer.data.shape[-2:]
+        if self.output.problem(frame):
+            what = status_text("warn", "Too small", self._size_text(frame))
+        else:
+            what = "Result: " + self._size_text(frame)
+        self.lbl_result.setText(what)
+
+    def _size_text(self, frame) -> str:
+        text = " x ".join(map(str, self.output.volume_shape(frame))) + " voxels"
+        factor = self.output.spin_downsample.value()
+        return text + (f" (Downsample {factor:.2f})" if factor < 1 else "")
 
     def start(self):
         if self._worker is not None and self._worker.isRunning():
@@ -121,7 +149,8 @@ class LSFTReconstructionWidget(QWidget):
         data = self.data.stack()
         if data is None:
             return
-        problem = self.method.problem(data.shape[-1])
+        problem = (self.output.problem(data.shape[-2:])
+                   or self.method.problem(data.shape[-1]))
         if problem:
             show_info(problem)
             return

@@ -248,7 +248,11 @@ class ScanCard(QGroupBox):
             show_info(f"Acquisition saved to {result}")
             return
 
-        self.panel.viewer.add_image(result, name="LSFT raw stack")
+        # A simulated scan says which light sheet it was made with, so that the
+        # reconstruction does not calculate with the real adapter's.
+        sheet = getattr(self.panel.source, "light_sheet", None)
+        self.panel.viewer.add_image(result, name="LSFT raw stack",
+                                    metadata={"light_sheet": sheet} if sheet else {})
 
         # The volume has the image's width twice: a full-size image makes tens
         # of gigabytes, which would take napari down with it.

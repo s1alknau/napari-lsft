@@ -110,6 +110,9 @@ class SimulatedRig(FrameSource):
         (``volume > 2 % of its maximum``).
     """
 
+    #: The entry of the reconstruction panel's light sheets that fits its scans.
+    light_sheet = "Simulation: small phantom"
+
     def __init__(self, n_x: int = 48, size: int = 96, noise: float = 0.01,
                  seed: int = 0, dtype=np.uint16, sheet_sigma: float = 1.0,
                  axis_offset: float = 0.0, axis_tilt: float = 0.0,

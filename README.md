@@ -96,9 +96,9 @@ The input should be a 3D array of shape `(n_angles, n_x, n_y)`:
 | Center offset | Rotation axis offset from detector center (pixels) |
 | Auto-center | Automatically estimate center of rotation |
 | Output size | Reconstructed slice size (auto = same as n_y) |
-| Downsample | Spatial downsampling factor (< 1 for faster preview); the axis and optics settings stay as for full resolution |
+| Downsample | Spatial downsampling factor (< 1 for faster preview). The size of the result is shown above **Reconstruct**; the axis and optics settings stay as for full resolution |
 | Pixel size | Multi-view fusion: size of an image pixel in the sample = camera pixel × binning / magnification |
-| Light sheet | Multi-view fusion: fills in the sheet's thickness and shape in µm. The adapter's values are calculated, not measured |
+| Light sheet | Multi-view fusion: fills in the sheet's thickness and shape in µm. The adapter's values are calculated, not measured. Simulated scans choose their own |
 | Interpolation | Linear (fast) or Cubic (quality) |
 | Pre-filter σ | Gaussian smoothing on sinograms before reconstruction |
 | Post-filter σ | Gaussian smoothing on reconstructed volume |

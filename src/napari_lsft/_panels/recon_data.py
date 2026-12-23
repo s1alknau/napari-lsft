@@ -5,6 +5,7 @@ from typing import Optional
 import numpy as np
 from napari.layers import Image
 from napari.utils.notifications import show_info
+from qtpy.QtCore import Signal
 from qtpy.QtWidgets import (
     QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
     QLabel,
@@ -16,11 +17,14 @@ from .style import button, label
 class DataCard(QGroupBox):
     """The raw stack and the angles it was taken at."""
 
+    stack_changed = Signal()  # another stack is chosen, or none
+
     def __init__(self, viewer):
         super().__init__("Data")
         self.viewer = viewer
         form = QFormLayout(self)
 
+        self._layer = None
         self.combo_layer = QComboBox()
         self.lbl_data = label("", "hint")
         self.combo_layer.currentIndexChanged.connect(self._update_data_info)
@@ -52,8 +56,20 @@ class DataCard(QGroupBox):
         """First and last angle of the scan, in degrees."""
         return self.spin_angle_start.value(), self.spin_angle_stop.value()
 
+    @property
+    def layer(self) -> Optional[Image]:
+        """The chosen layer."""
+        name = self.combo_layer.currentText()
+        return self.viewer.layers[name] if name and name in self.viewer.layers else None
+
+    @property
+    def light_sheet(self) -> Optional[str]:
+        """The light sheet a simulated scan was made with, None for others."""
+        return None if self.layer is None else self.layer.metadata.get("light_sheet")
+
     def _refresh_layers(self, *_args):
         current = self.combo_layer.currentText()
+        self.combo_layer.blockSignals(True)  # the choice stays the same
         self.combo_layer.clear()
         for layer in self.viewer.layers:
             if isinstance(layer, Image) and layer.data.ndim >= 3:
@@ -61,17 +77,22 @@ class DataCard(QGroupBox):
         idx = self.combo_layer.findText(current)
         if idx >= 0:
             self.combo_layer.setCurrentIndex(idx)
+        self.combo_layer.blockSignals(False)
         self._update_data_info()
 
     def _update_data_info(self, *_):
         """What the chosen layer holds, so a wrong one is noticed early."""
-        name = self.combo_layer.currentText()
-        if name and name in self.viewer.layers:
-            shape = self.viewer.layers[name].data.shape
+        layer = self.layer
+        if layer is not None:
+            shape = layer.data.shape
             self.lbl_data.setText(
-                f"{shape[0]} frames of {' x '.join(str(n) for n in shape[1:])} px")
+                f"{shape[0]} frames of {' x '.join(str(n) for n in shape[1:])} px"
+                + (", simulated" if self.light_sheet else ""))
         else:
             self.lbl_data.setText("Open a raw stack or acquire one in the control panel.")
+        if layer is not self._layer:
+            self._layer = layer
+            self.stack_changed.emit()
 
     def stack(self) -> Optional[np.ndarray]:
         """The chosen stack, or None after saying what is missing."""

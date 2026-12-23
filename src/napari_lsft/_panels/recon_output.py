@@ -1,8 +1,15 @@
 """Size of the volume, speed and filters."""
 
+from typing import Optional
+
+import numpy as np
 from qtpy.QtWidgets import QComboBox, QDoubleSpinBox, QSpinBox
 
 from .style import FormWidget
+
+
+#: Slices smaller than this show nothing of a sample.
+SMALLEST_SLICE = 32
 
 
 class OutputSettings(FormWidget):
@@ -49,6 +56,20 @@ class OutputSettings(FormWidget):
         self.spin_post_sigma.setValue(0.0)
         self.spin_post_sigma.setSingleStep(0.5)
         self.form.addRow("Blur after (σ):", self.spin_post_sigma)
+
+    def volume_shape(self, frame_shape) -> tuple:
+        """Voxels of the volume that frames of this shape (X, Y) give."""
+        n_x, n_y = (int(np.round(n * self.spin_downsample.value())) for n in frame_shape)
+        size = self.spin_output_size.value() or n_y
+        return n_x, size, size
+
+    def problem(self, frame_shape) -> Optional[str]:
+        """Why these settings leave next to nothing of the sample, or None."""
+        shape = self.volume_shape(frame_shape)
+        if shape[1] >= min(SMALLEST_SLICE, frame_shape[1]):
+            return None
+        return (f"The volume would have only {' x '.join(map(str, shape))} voxels. Set "
+                "Downsample to 1 and Output size to auto under 'Output and filters'.")
 
     def params(self) -> dict:
         """For ``reconstruct_volume``."""

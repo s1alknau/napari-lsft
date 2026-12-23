@@ -247,6 +247,7 @@ class MethodCard(QGroupBox):
 
         self.details = FusionDetails()
         self.details_card = Collapsible("Fusion details", self.details)
+        self._own_sheet = None  # the choice a simulated scan has replaced
         self._own_pixel = 0.0  # what was typed, while a simulation's is shown
         self.combo_sheet.currentIndexChanged.connect(self._sheet_chosen)
         for spin in (self.spin_sheet_fwhm, self.details.spin_rayleigh, self.details.spin_waist):
@@ -279,6 +280,18 @@ class MethodCard(QGroupBox):
         self.spin_pixel.setValue(self._own_pixel if pixel is None else pixel)
         self._show_pixels()
 
+    def follow_scan(self, light_sheet: Optional[str]):
+        """Use a simulated scan's own light sheet; give the user's choice back
+        for the next scan that is not simulated."""
+        if light_sheet:
+            if self._own_sheet is None:
+                self._own_sheet = self.combo_sheet.currentIndex()
+            self.combo_sheet.setCurrentIndex(self.combo_sheet.findData(light_sheet))
+        elif self._own_sheet is not None:
+            if (self.combo_sheet.currentData() or "").startswith("Simulation"):
+                self.combo_sheet.setCurrentIndex(self._own_sheet)
+            self._own_sheet = None
+
     def _sheet_edited(self, *_):
         self.combo_sheet.setCurrentIndex(self.combo_sheet.count() - 1)
         self.spin_pixel.setEnabled(True)
@@ -301,7 +314,7 @@ class MethodCard(QGroupBox):
             return ("Enter the pixel size under Method: camera pixel x binning / "
                     "magnification. For simulated scans choose 'Simulation' as light sheet.")
         thick = self.spin_sheet_fwhm.value() / self.pixel_um
-        if thick > image_width / 2:
+        if thick > image_width / 3:
             return (f"The light sheet would be {thick:.0f} px thick in images {image_width} px "
                     "wide. Check pixel size and light sheet under Method; for simulated scans "
                     "choose 'Simulation'.")

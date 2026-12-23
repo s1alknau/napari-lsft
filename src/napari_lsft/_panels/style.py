@@ -4,10 +4,12 @@ Neutral colours are translucent greys, so the panels fit napari's dark and
 light themes alike.
 """
 
-from qtpy.QtCore import QEvent, QObject, Qt
+from qtpy.QtCore import QCoreApplication, QEvent, QObject, Qt
+from qtpy.QtGui import QKeyEvent
 from qtpy.QtWidgets import (
     QAbstractSpinBox,
     QComboBox,
+    QDoubleSpinBox,
     QFormLayout,
     QFrame,
     QGroupBox,
@@ -196,6 +198,9 @@ def finish_panel(content: QWidget) -> None:
         combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         combo.setMinimumContentsLength(10)
     guard_wheel(content)
+    content._dot = _DotIsDecimal(content)
+    for spin in content.findChildren(QDoubleSpinBox):
+        spin.installEventFilter(content._dot)
 
 
 class _WheelGuard(QObject):
@@ -212,6 +217,23 @@ class _WheelGuard(QObject):
         if event.type() == QEvent.Wheel and not obj.hasFocus():
             event.ignore()
             return True
+        return False
+
+
+class _DotIsDecimal(QObject):
+    """Take a typed "." as the decimal sign where the system uses a comma.
+
+    Qt drops it there: a typed 0.5 quietly became another number.
+    """
+
+    def eventFilter(self, obj, event):  # noqa: N802 - Qt API
+        if event.type() == QEvent.KeyPress and event.text() == ".":
+            sign = obj.locale().decimalPoint()
+            sign = sign if isinstance(sign, str) else chr(sign.unicode())  # Qt 5: QChar
+            if sign != ".":
+                QCoreApplication.sendEvent(obj, QKeyEvent(
+                    QEvent.KeyPress, Qt.Key_Comma, event.modifiers(), sign))
+                return True
         return False
 
 

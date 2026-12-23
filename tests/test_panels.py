@@ -56,7 +56,9 @@ def test_simulated_scan(control, viewer, messages, until):
     control.scan.start()
     assert not control.camera.btn_live.isChecked()  # the scan has the camera
     until(lambda: control.scan.btn_acquire.isEnabled())
-    assert viewer.layers["LSFT raw stack"].data.shape == (40, 48, 96)
+    raw = viewer.layers["LSFT raw stack"]
+    assert raw.data.shape == (40, 48, 96)
+    assert raw.metadata["light_sheet"] == "Simulation: small phantom"
     assert viewer.layers["LSFT Reconstruction"].data.shape == (48, 96, 96)
     control.lasers.btn_all_off.click()
     assert control.lasers.lines_on() == {} and control.source._laser == 0
@@ -254,6 +256,63 @@ def test_optics_in_micrometres(recon):
     details.spin_waist.setValue(50)
     assert method.combo_sheet.currentText() == "Own values"
     assert method.fusion().optics.sheet_waist == 25 and method.spin_sheet_fwhm.value() == 130
+
+
+def test_simulated_scans_bring_their_light_sheet(recon, viewer):
+    method = recon.method
+    method.spin_pixel.setValue(3.6)
+    for name in ("Simulation: small phantom", "Simulation: test scene"):
+        viewer.add_image(np.zeros((4, 48, 96)), name=name, metadata={"light_sheet": name})
+        recon.data.combo_layer.setCurrentText(name)
+        assert method.combo_sheet.currentData() == name
+        assert "simulated" in recon.data.lbl_data.text()
+    # Another choice stays while the same stack is used ...
+    pick(method.combo_sheet, "LSFT adapter (calculated)")
+    viewer.add_image(np.zeros((4, 48, 96)), name="real")
+    assert method.combo_sheet.currentData() == "LSFT adapter (calculated)"
+    # ... and a real scan gets back what was set before the simulated one.
+    recon.data.combo_layer.setCurrentText("Simulation: small phantom")
+    recon.data.combo_layer.setCurrentText("real")
+    assert method.combo_sheet.currentData() == "LSFT adapter (calculated)"
+    assert method.pixel_um == 3.6 and "simulated" not in recon.data.lbl_data.text()
+    # Not recognised as simulated: the sheet is far too thick for the images.
+    pick(method.combo_method, "fusion")
+    assert "36 px thick in images 96 px wide" in method.problem(96)
+
+
+def test_size_of_the_result(recon, viewer, messages):
+    from napari_lsft._reconstruction import reconstruct_volume
+    assert recon.lbl_result.isHidden()
+    raw = np.random.default_rng(0).random((8, 48, 96), dtype=np.float32)
+    viewer.add_image(raw, name="raw")
+    assert recon.lbl_result.text() == "Result: 48 x 96 x 96 voxels"
+    for factor in (0.35, 0.53, 0.05):
+        recon.output.spin_downsample.setValue(factor)
+        shape = reconstruct_volume(raw, 0, 360, auto_center=False, downsample=factor).shape
+        assert recon.output.volume_shape(raw.shape[1:]) == shape
+    assert "Too small" in recon.lbl_result.text() and "2 x 5 x 5" in recon.lbl_result.text()
+    recon.start()
+    assert "only 2 x 5 x 5 voxels" in messages[-1] and recon._worker is None
+    recon.output.spin_downsample.setValue(0.5)
+    assert recon.output.problem((48, 96)) is None and "48 x 48" in recon.lbl_result.text()
+    recon.output.spin_output_size.setValue(8)
+    assert recon.output.problem((48, 96))
+    recon.output.spin_output_size.setValue(0)
+    recon.output.spin_downsample.setValue(1)
+    assert recon.output.problem((10, 20)) is None  # small from the start
+
+
+@pytest.mark.parametrize("language", ["de_DE", "en_US"])
+def test_a_dot_is_a_decimal_sign(recon, language):
+    from qtpy.QtCore import QLocale, Qt
+    from qtpy.QtTest import QTest
+    for spin, text, value in ((recon.output.spin_downsample, "0.5", 0.5),
+                              (recon.method.spin_pixel, "3.6", 3.6)):
+        spin.setLocale(QLocale(language))
+        spin.selectAll()
+        QTest.keyClicks(spin, text)
+        QTest.keyClick(spin, Qt.Key_Return)
+        assert spin.value() == value
 
 
 def test_fusion_from_the_panel(recon, viewer, messages, until):
