@@ -38,23 +38,13 @@ The files are in [`stl/`](stl/). Turn each part as listed. Use tree supports whe
 | `linsenschlitten_s6b.stl` | Focus lens slide | underside of the body | tree, under the flange | 1 |
 | `klemmring_12.stl` | Clamp ring for the focus lens | flat | none | 1 |
 
-## Hardware
+## Purchased parts
 
-**Optics, motion, seals**
+Lenses, fibre, galvo set, motor, capillary, seals, cover glasses, magnets and screws: see the [component list](../COMPONENTS.md) with quantities, prices and shops.
 
-| Part | Qty |
-|---|---|
-| Collimator lens Thorlabs AC064-013-A (f = 13 mm, Ø6.35) | 1 |
-| Focus lens Thorlabs AC127-025-A (f = 25 mm, Ø12.7) | 1 |
-| Two-axis galvo block, 40K-HT set | 1 |
-| FC flange socket and fibre, NA 0.22 | 1 |
-| Stepper motor 28BYJ-48 | 1 |
-| FEP capillary 1.6 × 3.2 mm (inner × outer), e.g. BOLA S181508 | 1 |
-| O-ring 3.2 × 1.0 mm (inner × cord), NBR or FKM, 70 Shore | 2 |
-| Cover glass 18 × 18 mm, #1.5 | 2 |
-| Neodymium magnet Ø6 × 3.2 mm | 8 |
+## Screws
 
-**Screws**
+Which screw goes where:
 
 | Joint | Screw | Qty |
 |---|---|---|
@@ -69,7 +59,7 @@ The files are in [`stl/`](stl/). Turn each part as listed. Use tree supports whe
 
 The M3 screws cut their own thread in Ø2.8 mm holes: start them straight and tighten gently.
 
-Also needed: superglue, silicone grease, thin epoxy or clear lacquer, black foam (about 7 mm thick, two pieces of 26 × 32 mm), washers for M3 and M4 (0.5 mm), drills Ø5.0 and Ø3.6 for use **by hand**.
+Tools: drills Ø5.0 and Ø3.6 for use **by hand**. Glue, grease and foam are in the [component list](../COMPONENTS.md#consumables).
 
 ---
 
