@@ -117,6 +117,26 @@ def test_full_image_model_on_the_gpu():
     assert "mu" in info["attenuation"] and "scatter" in info
 
 
+def test_objective_blur_keeps_the_outermost_rows():
+    """Once they went black: light blurred out of the image was not counted."""
+    if gpu_name() is None:
+        pytest.skip("no usable GPU")
+    rig = SimulatedRig(n_x=28, size=48, noise=0.005, det_sigma=1.5, sheet_sigma=3.0)
+    rig.laser_on(255)
+    frames = []
+    for _ in range(45):
+        # The camera sees the middle of a longer sample, as in reality.
+        frames.append(rig.get_frame()[6:-6].astype(np.float32))
+        rig.rotate(8)
+    truth = make_phantom(28, 48)[6:-6]
+    vol = {blur: reconstruct_volume(np.stack(frames), 0, 360, fusion=FusionSettings(
+        sheet_fwhm_px=7.0, iterations=8, subsets=4, device="gpu",
+        optics=Optics(det_blur_px=blur))) for blur in (0.0, 1.5)}
+    rows = vol[1.5].mean(axis=(1, 2)) / truth.mean(axis=(1, 2))
+    assert np.all(np.abs(rows / np.median(rows) - 1) < 0.25), rows
+    assert match(vol[1.5], truth) > match(vol[0.0], truth)
+
+
 def test_settings_follow_the_downsampling():
     """Everything is given in full-resolution pixels, whatever the size."""
     half = FusionSettings(sheet_fwhm_px=8, optics=Optics(

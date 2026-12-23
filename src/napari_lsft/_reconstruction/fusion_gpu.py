@@ -242,8 +242,12 @@ class _ImageModel:
 
 
 def _blur(image, sigma):
+    """Blur that mirrors the image at its border: the sample goes on beyond
+    it, so as much light comes in as goes out. It must keep a flat image flat
+    and be its own adjoint, which the normalisation (``_Slab._norms``) relies
+    on: with "constant" the outermost rows went black pass by pass."""
     from cupyx.scipy.ndimage import gaussian_filter
-    return gaussian_filter(image, sigma, mode="constant") if sigma > 0 else image
+    return gaussian_filter(image, sigma, mode="reflect") if sigma > 0 else image
 
 
 # ---------------------------------------------------------------------------
