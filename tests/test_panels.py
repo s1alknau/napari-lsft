@@ -199,6 +199,27 @@ def test_the_volume_is_saved_not_the_raw_stack(recon, viewer, messages, tmp_path
     assert tifffile.imread(path).max() == 1  # the chosen one
 
 
+def test_remove_the_capillary(recon, viewer, messages):
+    from test_capillary import tube
+    card = recon.capillary
+    card.btn_remove.click()
+    assert "No reconstruction" in messages[-1]
+    volume = tube()
+    source = viewer.add_image(volume.copy(), name="LSFT Reconstruction")
+    card.btn_remove.click()
+    result = viewer.layers["LSFT Reconstruction without capillary"]
+    assert np.array_equal(source.data, volume) and not source.visible
+    outside = np.count_nonzero(result.data)
+    card.spin_radius.setValue(30)  # again, from the original, into the same layer
+    card.btn_remove.click()
+    assert len(viewer.layers) == 2 and 0 < np.count_nonzero(result.data) < outside
+    # Without a capillary nothing is cut off the sample.
+    card.spin_radius.setValue(0)
+    viewer.add_image(tube(wall=0, filling=0), name="LSFT Reconstruction")
+    card.btn_remove.click()
+    assert len(viewer.layers) == 3 and "Nothing was removed" in messages[-1]
+
+
 def test_fusion_settings_show_when_chosen(recon):
     assert recon.method.details_card.isHidden()
     pick(recon.method.combo_method, "fusion")

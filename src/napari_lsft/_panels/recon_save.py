@@ -15,6 +15,13 @@ FORMATS = (
 )
 
 
+def volume_layer(viewer):
+    """The selected reconstruction, else the newest one."""
+    found = [layer for layer in viewer.layers if "Reconstruction" in layer.name]
+    active = viewer.layers.selection.active
+    return active if active in found else found[-1] if found else None
+
+
 class SaveCard(QGroupBox):
     """One button per file format."""
 
@@ -26,14 +33,8 @@ class SaveCard(QGroupBox):
             row.addWidget(button(
                 name, lambda _=False, args=(name, pattern, write): self.save(*args)))
 
-    def _volume_layer(self):
-        """The selected reconstruction, else the newest one."""
-        found = [layer for layer in self.viewer.layers if "Reconstruction" in layer.name]
-        active = self.viewer.layers.selection.active
-        return active if active in found else found[-1] if found else None
-
     def save(self, name, pattern, write):
-        layer = self._volume_layer()
+        layer = volume_layer(self.viewer)
         if layer is None:
             show_info("No reconstruction found. Run reconstruction first.")
             return

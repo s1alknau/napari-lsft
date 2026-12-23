@@ -30,19 +30,22 @@ Files
 - ``backends``    what differs between GPU and CPU
 - ``own_process`` the fusion in a process of its own, safe from GPU crashes
 - ``estimates``   scattered light and attenuation, measured in the data
+- ``capillary``   finds the capillary in a volume and removes it
 - ``settings``    the fusion's settings
 - ``progress``    one progress bar over all steps
 """
 
 from .axis import estimate_rotation_axis
 from .backends import gpu_name
+from .capillary import Capillary, cuts_the_sample, find_capillary, remove_capillary
 from .corrections import estimate_wobble, normalize_intensity
 from .direct import reconstruct_slice
 from .settings import FusionSettings, Optics
 from .volume import display_limits, reconstruct_volume
 
 __all__ = [
-    "FusionSettings", "Optics", "display_limits", "estimate_rotation_axis",
-    "estimate_wobble", "gpu_name", "normalize_intensity", "reconstruct_slice",
-    "reconstruct_volume",
+    "Capillary", "FusionSettings", "Optics", "cuts_the_sample", "display_limits",
+    "estimate_rotation_axis", "estimate_wobble", "find_capillary", "gpu_name",
+    "normalize_intensity", "reconstruct_slice", "reconstruct_volume",
+    "remove_capillary",
 ]

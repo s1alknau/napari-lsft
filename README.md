@@ -74,6 +74,10 @@ pip install -e .
 5. Click **Reconstruct**
 6. Export result as TIFF or HDF5
 
+To see the sample without the capillary's wall, press **Remove capillary**
+before exporting. The plugin finds the inner edge of the wall by itself; if it
+does not, type the radius. The result is a new layer, the original stays.
+
 ### Input data format
 
 The input should be a 3D array of shape `(n_angles, n_x, n_y)`:

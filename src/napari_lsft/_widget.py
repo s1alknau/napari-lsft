@@ -19,6 +19,7 @@ from qtpy.QtWidgets import QWidget
 
 from ._panels.progress import ProgressDisplay
 from ._panels.recon_axis import AxisSettings
+from ._panels.recon_capillary import CapillaryCard
 from ._panels.recon_data import DataCard
 from ._panels.recon_method import MethodCard
 from ._panels.recon_output import OutputSettings
@@ -90,6 +91,7 @@ class LSFTReconstructionWidget(QWidget):
         self.method = MethodCard()
         self.axis = AxisSettings(self.data)
         self.output = OutputSettings()
+        self.capillary = CapillaryCard(napari_viewer)
         self.save = SaveCard(napari_viewer)
         self.progress = ProgressDisplay(self)
         self.btn_reconstruct = button("Reconstruct", self.start, "primary")
@@ -103,7 +105,8 @@ class LSFTReconstructionWidget(QWidget):
         for card in (self.data, self.method,
                      Collapsible("Rotation axis and corrections", self.axis),
                      self.method.details_card,
-                     Collapsible("Output and filters", self.output), self.save):
+                     Collapsible("Output and filters", self.output), self.capillary,
+                     self.save):
             layout.addWidget(card)
         layout.addStretch()
         # Always in reach, wherever the panel is scrolled to.
