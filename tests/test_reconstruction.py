@@ -103,14 +103,15 @@ def fusion_settings(device):
     return FusionSettings(sheet_fwhm_px=7.0, iterations=5, subsets=4, device=device)
 
 
-def test_full_image_model_on_the_gpu():
-    if gpu_name() is None:
+@pytest.mark.parametrize("device", ["cpu", "gpu"])
+def test_full_image_model(device):
+    if device == "gpu" and gpu_name() is None:
         pytest.skip("no usable GPU")
     data = scan(40, sheet_sigma=3.0, wobble=1.0)
     direct = reconstruct_volume(data, 0, 360)
     info = {}
     settings = FusionSettings(
-        sheet_fwhm_px=7.0, iterations=6, subsets=4, device="gpu",
+        sheet_fwhm_px=7.0, iterations=6, subsets=4, device=device,
         regularizer="hessian", background=True, scatter=True,
         register_views=True, accelerate=True,
         optics=Optics(det_blur_px=0.5, det_na=0.1, attenuation="auto",
@@ -120,10 +121,33 @@ def test_full_image_model_on_the_gpu():
     assert "mu" in info["attenuation"] and "scatter" in info
 
 
-def test_objective_blur_keeps_the_outermost_rows():
-    """Once they went black: light blurred out of the image was not counted."""
+def test_cpu_and_gpu_give_the_same():
     if gpu_name() is None:
         pytest.skip("no usable GPU")
+    data, volumes, infos = scan(24), {}, {"cpu": {}, "gpu": {}}
+    for device, info in infos.items():
+        volumes[device] = reconstruct_volume(data, 0, 360, info=info, fusion=FusionSettings(
+            sheet_fwhm_px=5, iterations=3, subsets=4, device=device, regularizer="hessian",
+            background=True, scatter=True, register_views=True, accelerate=True,
+            optics=Optics(det_blur_px=1, det_na=0.2, attenuation="auto", sheet_rayleigh=60,
+                          sheet_waist=5)))
+    assert np.abs(volumes["cpu"] - volumes["gpu"]).max() < 0.01
+    assert abs(infos["cpu"]["attenuation"]["mu"] - infos["gpu"]["attenuation"]["mu"]) < 1e-4
+
+
+def test_sampler_spreads_as_it_reads():
+    """``spread`` is the adjoint of ``read``: <read(a), b> == <a, spread(b)>."""
+    from napari_lsft._reconstruction.backends import CpuBackend
+    rng = np.random.default_rng(1)
+    ii, jj = rng.uniform(0, 19, (2, 500)).astype(np.float32)
+    a, b = rng.random((3, 20, 20), np.float32), rng.random((3, 500), np.float32)
+    sampler, spread = CpuBackend(2).sampler(20, ii, jj), np.zeros((3, 20, 20), np.float32)
+    sampler.spread(b, spread)
+    assert np.isclose((sampler.read(a) * b).sum(), (a * spread).sum(), rtol=1e-4)
+
+
+def test_objective_blur_keeps_the_outermost_rows():
+    """Once they went black: light blurred out of the image was not counted."""
     rig = SimulatedRig(n_x=28, size=48, noise=0.005, det_sigma=1.5, sheet_sigma=3.0)
     rig.laser_on(255)
     frames = []
@@ -133,7 +157,7 @@ def test_objective_blur_keeps_the_outermost_rows():
         rig.rotate(8)
     truth = make_phantom(28, 48)[6:-6]
     vol = {blur: reconstruct_volume(np.stack(frames), 0, 360, fusion=FusionSettings(
-        sheet_fwhm_px=7.0, iterations=8, subsets=4, device="gpu",
+        sheet_fwhm_px=7.0, iterations=8, subsets=4, device="cpu",
         optics=Optics(det_blur_px=blur))) for blur in (0.0, 1.5)}
     rows = vol[1.5].mean(axis=(1, 2)) / truth.mean(axis=(1, 2))
     assert np.all(np.abs(rows / np.median(rows) - 1) < 0.25), rows
@@ -149,7 +173,8 @@ def test_gpu_error_says_what_to_do(monkeypatch, error, restart):
     def fail(*args, **kwargs):
         raise RuntimeError(error)
     monkeypatch.setattr(fusion, "import_cupy", lambda: object())
-    monkeypatch.setattr(fusion, "fuse_on_gpu", fail)
+    monkeypatch.setattr(fusion, "GpuBackend", lambda cp: cp)
+    monkeypatch.setattr(fusion, "fuse_slabs", fail)
     with pytest.raises(RuntimeError, match="GPU fusion failed") as caught:
         reconstruct_volume(scan(20), 0, 360, fusion=fusion_settings("gpu"))
     assert ("until this program is restarted" in str(caught.value)) == restart

@@ -5,7 +5,7 @@ from dataclasses import replace
 import numpy as np
 from scipy.ndimage import binary_dilation, gaussian_filter
 
-from .fusion_gpu import fuse_on_gpu
+from .fusion_core import fuse_slabs
 from .settings import FusionSettings
 
 
@@ -49,7 +49,7 @@ def estimate_scatter(g, thr=0.3, n_views=30):
     return (float(min(strength[k], 2.0)), float(cands[k]))
 
 
-def estimate_attenuation(cp, g, angles, offset, sheet_sigma, init, settings: FusionSettings,
+def estimate_attenuation(xp, g, angles, offset, sheet_sigma, init, settings: FusionSettings,
                          reverse_rotation, n_slices=12, n_passes=6, max_angles=90,
                          scale=1.0,
                          progress_callback=None):
@@ -88,10 +88,10 @@ def estimate_attenuation(cp, g, angles, offset, sheet_sigma, init, settings: Fus
 
     def misfit(mu, high, flip):
         st = {}
-        fuse_on_gpu(cp, gg, aa, offset, sheet_sigma, init,
-                    replace(short, optics=replace(settings.optics, attenuation=mu,
-                                                  sheet_from_high=high, camera_flip=flip)),
-                    reverse_rotation, stats=st, x_range=xr, slab=n_s)
+        fuse_slabs(xp, gg, aa, offset, sheet_sigma, init,
+                   replace(short, optics=replace(settings.optics, attenuation=mu,
+                                                 sheet_from_high=high, camera_flip=flip)),
+                   reverse_rotation, stats=st, x_range=xr, slab=n_s)
         table.append((mu, high, flip, st["residual"]))
         if progress_callback:
             progress_callback(len(table), n_runs[0])

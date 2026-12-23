@@ -21,9 +21,9 @@ from typing import Optional
 import numpy as np
 from scipy.ndimage import shift as nd_shift
 
+from .backends import CpuBackend, GpuBackend, gpu_name, import_cupy
 from .estimates import estimate_attenuation, estimate_scatter
-from .fusion_cpu import fuse_on_cpu
-from .fusion_gpu import fuse_on_gpu, gpu_name, import_cupy
+from .fusion_core import fuse_slabs
 from .settings import FusionSettings
 
 
@@ -38,14 +38,6 @@ def _straighten(data: np.ndarray, tilt: float) -> np.ndarray:
         out[ix] = (nd_shift(sino, (0.0, -dx), order=1, mode="nearest")
                    if abs(dx) > 1e-3 else sino)
     return out
-
-
-def _gpu_only_parts(settings: FusionSettings) -> bool:
-    """Does the image model ask for something the CPU version lacks?"""
-    o = settings.optics
-    return (o.det_blur_px > 0 or o.det_na > 0 or o.attenuation > 0
-            or o.sheet_rayleigh > 0 or settings.register_views
-            or settings.regularizer != "tv")
 
 
 def fuse_volume(
@@ -82,36 +74,28 @@ def fuse_volume(
         scatter = estimate_scatter(g)
         report["scatter"] = (scatter[0], scatter[1] / scale)
 
-    if settings.optics.attenuation == "auto":
-        # The CPU version does not model it: nothing to measure then.
-        cp = import_cupy() if settings.device != "cpu" else None
-        if cp is None:
-            found = dict(mu=0.0, sheet_from_high=settings.optics.sheet_from_high,
-                         camera_flip=settings.optics.camera_flip)
-        else:
-            found = estimate_attenuation(cp, g, angles, offset, sheet_sigma, init,
-                                         settings, reverse_rotation, scale=scale,
+    def calculate(xp):
+        chosen = settings
+        if chosen.optics.attenuation == "auto":
+            found = estimate_attenuation(xp, g, angles, offset, sheet_sigma, init,
+                                         chosen, reverse_rotation, scale=scale,
                                          progress_callback=estimate_callback)
             report["attenuation"] = dict(
                 found, mu=found["mu"] * scale,
                 table=[(mu * scale, *rest) for mu, *rest in found["table"]])
-        settings = replace(settings, optics=replace(
-            settings.optics, attenuation=found["mu"],
-            sheet_from_high=found["sheet_from_high"], camera_flip=found["camera_flip"]))
+            chosen = replace(chosen, optics=replace(
+                chosen.optics, attenuation=found["mu"],
+                sheet_from_high=found["sheet_from_high"], camera_flip=found["camera_flip"]))
+        if progress_callback:
+            progress_callback(0, 1)
+        return fuse_slabs(xp, g, angles, offset, sheet_sigma, init, chosen,
+                          reverse_rotation, scatter=scatter,
+                          progress_callback=progress_callback)
 
-    if progress_callback:
-        progress_callback(0, 1)
-    result = None
-    if settings.device != "cpu":
-        result = _try_gpu(g, angles, offset, sheet_sigma, init, settings,
-                          reverse_rotation, scatter, report, progress_callback)
+    result = _try_gpu(calculate, settings, report) if settings.device != "cpu" else None
     if result is None:
         report.setdefault("device", "CPU")
-        if _gpu_only_parts(settings):
-            report["device"] += ("; objective, attenuation, sheet shape, registration and "
-                                 "Hessian need the GPU, not modelled")
-        result = fuse_on_cpu(g, angles, offset, sheet_sigma, init, settings,
-                             reverse_rotation, n_workers, progress_callback)
+        result = calculate(CpuBackend(n_workers))
 
     # Outside the circle the detector covered at every angle: nothing.
     n_y = g.shape[2]
@@ -133,8 +117,7 @@ def gpu_lost(error: Exception) -> bool:
         "HARDWARE_STACK_ERROR", "ECC_UNCORRECTABLE", "CUDA_ERROR_UNKNOWN"))
 
 
-def _try_gpu(g, angles, offset, sheet_sigma, init, settings, reverse_rotation,
-             scatter, report, progress_callback) -> Optional[np.ndarray]:
+def _try_gpu(calculate, settings: FusionSettings, report: dict) -> Optional[np.ndarray]:
     """The result, or None if the CPU has to do it (only with "auto")."""
     chosen = settings.device == "gpu"
     cp = import_cupy()
@@ -143,13 +126,10 @@ def _try_gpu(g, angles, offset, sheet_sigma, init, settings, reverse_rotation,
             raise RuntimeError("GPU chosen, but there is no usable CUDA GPU / CuPy")
         return None
     try:
-        result = fuse_on_gpu(cp, g, angles, offset, sheet_sigma, init, settings,
-                             reverse_rotation, scatter=scatter,
-                             progress_callback=progress_callback)
+        result = calculate(GpuBackend(cp))
     except Exception as e:  # noqa: BLE001 - out of GPU memory etc.
         if chosen:
-            # Say so instead of a CPU run that drops half the model and
-            # takes hours.
+            # Say so instead of a CPU run that takes hours.
             failed = f"GPU fusion failed ({type(e).__name__}: {e})."
             if gpu_lost(e):
                 raise GpuLost(f"{failed} The graphics driver stopped the calculation. The "

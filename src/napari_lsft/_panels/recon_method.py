@@ -60,7 +60,7 @@ class FusionDetails(FormWidget):
         self.spin_det_blur.setToolTip(
             "In-focus blur of the objective (Gaussian sigma) in detector pixels: "
             "about 0.21 * wavelength / NA divided by the pixel size in the "
-            "sample. 0 = not modelled. GPU only.")
+            "sample. 0 = not modelled.")
 
         self.spin_det_na = QDoubleSpinBox()
         self.spin_det_na.setRange(0.0, 1.0)
@@ -70,7 +70,7 @@ class FusionDetails(FormWidget):
         self.spin_det_na.setToolTip(
             "NA of the objective. Sheet parts away from the focal plane are "
             "blurred more (defocus); the fusion takes that out. 0 = not "
-            "modelled. GPU only.")
+            "modelled.")
 
         self.spin_rayleigh = QDoubleSpinBox()
         self.spin_rayleigh.setRange(0.0, 100000.0)
@@ -106,7 +106,7 @@ class FusionDetails(FormWidget):
         self.spin_atten.setToolTip(
             "Light lost in the tissue, per 100 detector pixels of path "
             "(1 = the light drops to 37 % over 100 px). Both the sheet going in "
-            "and the fluorescence going out are corrected. 0 = off. GPU only.")
+            "and the fluorescence going out are corrected. 0 = off.")
 
         self.chk_sheet_high = QCheckBox("Sheet enters from the right of the image")
         self.chk_sheet_high.setToolTip("Geometry for the attenuation correction.")
@@ -131,26 +131,12 @@ class FusionDetails(FormWidget):
         self.form.addRow(self.chk_sheet_high)
         self.form.addRow(self.chk_cam_flip)
 
-        #: What the CPU version of the fusion does not have.
-        self._gpu_only = [self.spin_det_blur, self.spin_det_na, self.spin_atten,
-                          self.chk_sheet_high, self.chk_cam_flip, self.chk_atten_auto,
-                          self.chk_register, self.spin_rayleigh, self.spin_waist,
-                          self.combo_reg]
+        self.chk_atten_auto.toggled.connect(self._update_enabled)
 
-        self._on_gpu = True
-        self.chk_atten_auto.toggled.connect(lambda *_: self.set_device(self._on_gpu))
-
-    def set_device(self, on_gpu: bool):
-        """Grey out the parts of the image model only the GPU has."""
-        self._on_gpu = on_gpu
-        for w in self._gpu_only:
-            w.setEnabled(on_gpu)
-        # An estimated value replaces the typed one and its geometry.
-        manual = on_gpu and not self.chk_atten_auto.isChecked()
+    def _update_enabled(self, *_):
+        """An estimated attenuation replaces the typed one and its geometry."""
         for w in (self.spin_atten, self.chk_sheet_high, self.chk_cam_flip):
-            w.setEnabled(manual)
-        if not on_gpu:
-            self.combo_reg.setCurrentIndex(0)
+            w.setEnabled(not self.chk_atten_auto.isChecked())
 
     def optics(self) -> Optics:
         return Optics(
@@ -212,33 +198,27 @@ class MethodCard(QGroupBox):
         if gpu:
             self.combo_device.setItemText(0, f"GPU ({gpu})")
             self.combo_device.setToolTip(
-                "Where the multi-view fusion runs. GPU: about 7 times faster "
-                "and models objective blur, tissue attenuation, sheet shape, "
-                "view refinement and Hessian smoothing. CPU: sheet thickness, "
-                "background and TV smoothing only.")
+                "Where the multi-view fusion runs. The result is the same. "
+                "The GPU is faster on large images (6 times at 640 pixels "
+                "width); on small ones there is little difference.")
         else:
             self.combo_device.model().item(0).setEnabled(False)
             self.combo_device.setCurrentIndex(1)
             self.combo_device.setToolTip(
                 "No usable CUDA GPU (or CuPy not installed): the fusion runs on "
-                "the CPU, without the GPU-only parts of the model.")
+                "the CPU. The result is the same, it takes longer.")
         self._basics.form.addRow("Run on:", self.combo_device)
         form.addRow(self._basics)
 
         self.details = FusionDetails()
         self.details_card = Collapsible("Fusion details", self.details)
         self.combo_method.currentIndexChanged.connect(self._method_changed)
-        self.combo_device.currentIndexChanged.connect(self._device_changed)
         self._method_changed()
-        self._device_changed()
 
     def _method_changed(self, *_):
         fusion = self.combo_method.currentData() == "fusion"
         self._basics.setVisible(fusion)
         self.details_card.setVisible(fusion)
-
-    def _device_changed(self, *_):
-        self.details.set_device(self.combo_device.currentData() == "gpu")
 
     def fusion(self) -> Optional[FusionSettings]:
         """The fusion's settings; None = direct reconstruction."""

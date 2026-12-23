@@ -220,7 +220,7 @@ def _shares_of_time(auto_center, correct_wobble, normalize, fusion) -> dict:
     if normalize:
         shares["normalize"] = 0.5
     shares["polar"] = 5.0 if fusion else 95.0
-    if fusion and fusion.optics.attenuation == "auto" and fusion.device != "cpu":
+    if fusion and fusion.optics.attenuation == "auto":
         shares["attenuation"] = 15.0
     if fusion:
         shares["fusion"] = 75.0

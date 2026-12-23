@@ -44,7 +44,7 @@ them to `reconstruct_volume`.
   `_panels/stage.py`.
 - **a laser line**: `LASER_LINES` in `_panels/lasers.py`.
 - **a fusion setting**: a field in `_reconstruction/settings.py`, its effect in
-  `fusion_gpu.py` (and `fusion_cpu.py`), a control in `_panels/recon_method.py`.
+  `fusion_core.py`, a control in `_panels/recon_method.py`.
 - **a card**: a `QGroupBox` in its own file under `_panels/`, one line in the
   panel.
 
@@ -67,6 +67,8 @@ the same.
 - The DAC limits exist twice, in `_devices/galvo.py` and in the galvo firmware
   (`firmware/galvo/src`). Change both.
 - `firmware/tools/galvo` uses `_devices/galvo.py`.
+- `fusion_core.py` runs on GPU and CPU. Use `xp` instead of `numpy` or `cupy`
+  there; what the two do differently goes into `backends.py`.
 - After some GPU errors CUDA refuses all further work in the same process. The
   panel therefore runs the fusion in a process of its own
   (`_reconstruction/own_process.py`) and starts it once more after a crash. Do

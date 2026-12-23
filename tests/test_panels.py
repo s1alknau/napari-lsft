@@ -204,7 +204,12 @@ def test_fusion_settings_show_when_chosen(recon):
     pick(recon.method.combo_method, "fusion")
     assert not recon.method.details_card.isHidden()
     pick(recon.method.combo_device, "cpu")
-    assert not recon.method.details.combo_reg.isEnabled()
+    details = recon.method.details
+    assert details.combo_reg.isEnabled() and details.spin_det_blur.isEnabled()
+    assert details.spin_atten.isEnabled()
+    details.chk_atten_auto.setChecked(True)  # replaces the typed value
+    assert not details.spin_atten.isEnabled()
+    details.chk_atten_auto.setChecked(False)
     recon.axis.chk_auto_center.setChecked(False)
     assert recon.axis.spin_axis_tilt.isEnabled()
 

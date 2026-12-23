@@ -38,7 +38,8 @@ def fuse_in_own_process(callbacks, data, angles, offset, tilt, sheet_sigma, init
     the second try.
     """
     _remove_leftovers()
-    with tempfile.TemporaryDirectory(prefix=f"napari-lsft-{os.getpid()}-", ignore_cleanup_errors=True) as name:
+    with tempfile.TemporaryDirectory(prefix=f"napari-lsft-{os.getpid()}-",
+                                     ignore_cleanup_errors=True) as name:
         folder = Path(name)
         np.save(folder / "data.npy", data)
         np.save(folder / "init.npy", init)
@@ -141,7 +142,8 @@ def main(folder: Path) -> int:
             job = pickle.load(f)
         report = {}
         result = fuse_volume(
-            np.load(folder / "data.npy", mmap_mode="r"), init=np.load(folder / "init.npy", mmap_mode="c"),
+            np.load(folder / "data.npy", mmap_mode="r"),
+            init=np.load(folder / "init.npy", mmap_mode="c"),
             report=report, progress_callback=callback("progress_callback"),
             estimate_callback=callback("estimate_callback"), **job)
         np.save(folder / "result.npy", result)

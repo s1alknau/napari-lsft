@@ -26,7 +26,8 @@ Files
 - ``corrections`` wobble and brightness of the raw frames
 - ``direct``      direct reconstruction, slice by slice
 - ``fusion``      multi-view fusion: preparation and choice of device
-- ``fusion_cpu``, ``fusion_gpu``  the fusion itself
+- ``fusion_core`` the fusion itself, the same for GPU and CPU
+- ``backends``    what differs between GPU and CPU
 - ``own_process`` the fusion in a process of its own, safe from GPU crashes
 - ``estimates``   scattered light and attenuation, measured in the data
 - ``settings``    the fusion's settings
@@ -34,9 +35,9 @@ Files
 """
 
 from .axis import estimate_rotation_axis
+from .backends import gpu_name
 from .corrections import estimate_wobble, normalize_intensity
 from .direct import reconstruct_slice
-from .fusion_gpu import gpu_name
 from .settings import FusionSettings, Optics
 from .volume import display_limits, reconstruct_volume
 

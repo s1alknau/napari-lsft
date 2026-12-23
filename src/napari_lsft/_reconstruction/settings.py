@@ -8,7 +8,7 @@ from typing import Union
 class Optics:
     """What blurs and dims the images, beyond the sheet's thickness.
 
-    All of it is modelled on the GPU only; 0 = not modelled. Lengths are in
+    0 = not modelled. Lengths are in
     detector pixels at full resolution; ``scaled`` converts them.
     """
 
@@ -66,20 +66,21 @@ class FusionSettings:
     #: Weight of the smoothing that keeps noise from growing over the passes.
     smoothing: float = 0.006
     #: "tv": total variation, keeps edges. "hessian": keeps small round
-    #: objects and ramps, no staircase (GPU only).
+    #: objects and ramps, no staircase.
     regularizer: str = "tv"
     #: Extrapolate along the last update (Biggs-Andrews): faster but grainier
     #: (detail 0.65 instead of 0.70 in simulation), hence off.
     accelerate: bool = False
     #: Take off the camera offset (darkest pixels of each frame) and model a
-    #: smooth background per view (the model part on the GPU only).
+    #: smooth background per view.
     background: bool = False
     #: Scattered light: a broadly blurred copy of each view, its strength and
-    #: width measured next to the sample. Use with ``background``. GPU only.
+    #: width measured next to the sample. Use with ``background``.
     scatter: bool = False
     #: Refine every view's position, in the sheet and across it, against the
-    #: estimate during the fusion. GPU only.
+    #: estimate during the fusion.
     register_views: bool = False
+    #: The result is the same on both, the GPU is faster on large images.
     #: "gpu" (CUDA, through CuPy), "cpu", or "auto": GPU if there is one.
     device: str = "auto"
     optics: Optics = field(default_factory=Optics)
