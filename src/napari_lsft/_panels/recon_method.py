@@ -10,6 +10,19 @@ from .._reconstruction import FusionSettings, Optics, gpu_name
 from .style import Collapsible, FormWidget, label
 
 
+#: Light sheets to choose from: name, (thickness FWHM, Rayleigh length, thinnest
+#: point) in um, and the pixel size in um where it is known.
+SHEETS = (
+    # From the ray trace of the adapter (lenses f = 13 and 25 mm, fibre NA 0.22,
+    # water in the chamber), not measured. Its profile is rather flat-topped,
+    # 180 um at half maximum; 130 um is the Gaussian of the same spread, which
+    # is what the fusion calculates with.
+    ("LSFT adapter (calculated)", (130.0, 1400.0, 0.0), None),
+    ("Simulation: small phantom", (2.4, 0.0, 0.0), 1.0),
+    ("Simulation: test scene", (14.0, 0.0, 0.0), 4.0),
+)
+
+
 class FusionDetails(FormWidget):
     """The fusion's finer settings: corrections, smoothing, image model."""
 
@@ -52,15 +65,15 @@ class FusionDetails(FormWidget):
             "grainier in the simulation. Off by default.")
 
         self.spin_det_blur = QDoubleSpinBox()
-        self.spin_det_blur.setRange(0.0, 10.0)
+        self.spin_det_blur.setRange(0.0, 50.0)
         self.spin_det_blur.setDecimals(2)
         self.spin_det_blur.setSingleStep(0.25)
         self.spin_det_blur.setValue(0.0)
-        self.spin_det_blur.setSuffix(" px")
+        self.spin_det_blur.setSuffix(" µm")
         self.spin_det_blur.setToolTip(
-            "In-focus blur of the objective (Gaussian sigma) in detector pixels: "
-            "about 0.21 * wavelength / NA divided by the pixel size in the "
-            "sample. 0 = not modelled.")
+            "In-focus blur of the objective (Gaussian sigma): about "
+            "0.21 * wavelength / NA, e.g. 0.55 um for green light and NA 0.2. "
+            "0 = not modelled.")
 
         self.spin_det_na = QDoubleSpinBox()
         self.spin_det_na.setRange(0.0, 1.0)
@@ -76,20 +89,21 @@ class FusionDetails(FormWidget):
         self.spin_rayleigh.setRange(0.0, 100000.0)
         self.spin_rayleigh.setDecimals(0)
         self.spin_rayleigh.setValue(0.0)
-        self.spin_rayleigh.setSuffix(" px")
+        self.spin_rayleigh.setSuffix(" µm")
         self.spin_rayleigh.setToolTip(
-            "Sheet shape measured with beads: distance from the thinnest point "
-            "at which the sheet is 1.41x thicker (Rayleigh length), in "
-            "detector pixels. 0 = same thickness everywhere.")
+            "Distance from the thinnest point at which the sheet is 1.41x "
+            "thicker, from the optical design or measured with beads. "
+            "0 = same thickness everywhere.")
 
         self.spin_waist = QDoubleSpinBox()
         self.spin_waist.setRange(-100000.0, 100000.0)
         self.spin_waist.setDecimals(0)
         self.spin_waist.setValue(0.0)
-        self.spin_waist.setSuffix(" px")
+        self.spin_waist.setSuffix(" µm")
         self.spin_waist.setToolTip(
-            "Where the sheet is thinnest, in detector pixels from the rotation "
-            "axis along the image rows (positive = right).")
+            "Where the sheet is thinnest, counted from the rotation axis along "
+            "the image rows (positive = right). 0 if the focus lens is set so "
+            "that the thinnest point lies on the axis.")
 
         self.chk_atten_auto = QCheckBox("Estimate attenuation from the data")
         self.chk_atten_auto.setToolTip(
@@ -102,10 +116,10 @@ class FusionDetails(FormWidget):
         self.spin_atten.setDecimals(2)
         self.spin_atten.setSingleStep(0.1)
         self.spin_atten.setValue(0.0)
-        self.spin_atten.setSuffix(" /100 px")
+        self.spin_atten.setSuffix(" /100 µm")
         self.spin_atten.setToolTip(
-            "Light lost in the tissue, per 100 detector pixels of path "
-            "(1 = the light drops to 37 % over 100 px). Both the sheet going in "
+            "Light lost in the tissue, per 100 um of path "
+            "(1 = the light drops to 37 % over 100 um). Both the sheet going in "
             "and the fluorescence going out are corrected. 0 = off.")
 
         self.chk_sheet_high = QCheckBox("Sheet enters from the right of the image")
@@ -138,16 +152,17 @@ class FusionDetails(FormWidget):
         for w in (self.spin_atten, self.chk_sheet_high, self.chk_cam_flip):
             w.setEnabled(not self.chk_atten_auto.isChecked())
 
-    def optics(self) -> Optics:
+    def optics(self, pixel_um: float) -> Optics:
+        """In pixels of ``pixel_um`` um, as the calculation needs it."""
         return Optics(
-            det_blur_px=self.spin_det_blur.value(),
+            det_blur_px=self.spin_det_blur.value() / pixel_um,
             det_na=self.spin_det_na.value(),
             attenuation=("auto" if self.chk_atten_auto.isChecked()
-                         else self.spin_atten.value() / 100.0),
+                         else self.spin_atten.value() / 100.0 * pixel_um),
             sheet_from_high=self.chk_sheet_high.isChecked(),
             camera_flip=self.chk_cam_flip.isChecked(),
-            sheet_rayleigh=self.spin_rayleigh.value(),
-            sheet_waist=self.spin_waist.value(),
+            sheet_rayleigh=self.spin_rayleigh.value() / pixel_um,
+            sheet_waist=self.spin_waist.value() / pixel_um,
         )
 
 
@@ -173,16 +188,36 @@ class MethodCard(QGroupBox):
 
         self._basics = FormWidget()
         self._basics.form.setContentsMargins(0, 0, 0, 0)
+        self.spin_pixel = QDoubleSpinBox()
+        self.spin_pixel.setRange(0.0, 100.0)
+        self.spin_pixel.setDecimals(3)
+        self.spin_pixel.setSingleStep(0.1)
+        self.spin_pixel.setSuffix(" µm")
+        self.spin_pixel.setSpecialValueText("please enter")
+        self.spin_pixel.setToolTip(
+            "Size of one image pixel in the sample: camera pixel x binning / "
+            "magnification. Example: 2.4 um x 4 / 10 = 0.96 um. Changes with "
+            "binning and objective, not with 'Downsample'.")
+        self._basics.form.addRow("Pixel size:", self.spin_pixel)
+        self.combo_sheet = QComboBox()
+        for name, _shape, _pixel in SHEETS:
+            self.combo_sheet.addItem(name, name)
+        self.combo_sheet.addItem("Own values", None)
+        self.combo_sheet.setToolTip(
+            "Fills in thickness, Rayleigh length and waist of the light sheet. "
+            "The adapter's values come from a ray trace, not from a "
+            "measurement. Choose 'Simulation' for simulated scans.")
+        self._basics.form.addRow("Light sheet:", self.combo_sheet)
         self.spin_sheet_fwhm = QDoubleSpinBox()
-        self.spin_sheet_fwhm.setRange(0.0, 500.0)
+        self.spin_sheet_fwhm.setRange(0.0, 1000.0)
         self.spin_sheet_fwhm.setDecimals(1)
-        self.spin_sheet_fwhm.setValue(10.0)
-        self.spin_sheet_fwhm.setSuffix(" px")
+        self.spin_sheet_fwhm.setSuffix(" µm")
         self.spin_sheet_fwhm.setToolTip(
-            "Light-sheet thickness (FWHM) in camera pixels at full resolution: "
-            "sheet thickness in um / pixel size in the sample in um. "
-            "Used by multi-view fusion only.")
+            "Thickness of the light sheet at its thinnest point (full width at "
+            "half maximum).")
         self._basics.form.addRow("Sheet FWHM:", self.spin_sheet_fwhm)
+        self.lbl_sheet_px = label("", "hint")
+        self._basics.form.addRow("", self.lbl_sheet_px)
         self.spin_fusion_iter = QSpinBox()
         self.spin_fusion_iter.setRange(1, 200)
         self.spin_fusion_iter.setValue(15)
@@ -212,6 +247,13 @@ class MethodCard(QGroupBox):
 
         self.details = FusionDetails()
         self.details_card = Collapsible("Fusion details", self.details)
+        self._own_pixel = 0.0  # what was typed, while a simulation's is shown
+        self.combo_sheet.currentIndexChanged.connect(self._sheet_chosen)
+        for spin in (self.spin_sheet_fwhm, self.details.spin_rayleigh, self.details.spin_waist):
+            spin.valueChanged.connect(self._sheet_edited)
+        for spin in (self.spin_sheet_fwhm, self.spin_pixel):
+            spin.valueChanged.connect(self._show_pixels)
+        self._sheet_chosen()
         self.combo_method.currentIndexChanged.connect(self._method_changed)
         self._method_changed()
 
@@ -220,13 +262,58 @@ class MethodCard(QGroupBox):
         self._basics.setVisible(fusion)
         self.details_card.setVisible(fusion)
 
+    def _sheet_chosen(self, *_):
+        """Fill in the chosen light sheet."""
+        chosen = next((s for s in SHEETS if s[0] == self.combo_sheet.currentData()), None)
+        if chosen is None:
+            return
+        _name, shape, pixel = chosen
+        spins = (self.spin_sheet_fwhm, self.details.spin_rayleigh, self.details.spin_waist)
+        for spin, value in zip(spins, shape):
+            spin.blockSignals(True)  # not an edit of the user's
+            spin.setValue(value)
+            spin.blockSignals(False)
+        if self.spin_pixel.isEnabled():
+            self._own_pixel = self.spin_pixel.value()
+        self.spin_pixel.setEnabled(pixel is None)
+        self.spin_pixel.setValue(self._own_pixel if pixel is None else pixel)
+        self._show_pixels()
+
+    def _sheet_edited(self, *_):
+        self.combo_sheet.setCurrentIndex(self.combo_sheet.count() - 1)
+        self.spin_pixel.setEnabled(True)
+
+    def _show_pixels(self, *_):
+        pixel = self.spin_pixel.value()
+        self.lbl_sheet_px.setText(
+            f"= {self.spin_sheet_fwhm.value() / pixel:.1f} px" if pixel > 0
+            else "Enter the pixel size first.")
+
+    @property
+    def pixel_um(self) -> float:
+        return self.spin_pixel.value()
+
+    def problem(self, image_width: int) -> Optional[str]:
+        """What keeps the fusion from making sense for such images, or None."""
+        if self.combo_method.currentData() != "fusion":
+            return None
+        if self.pixel_um <= 0:
+            return ("Enter the pixel size under Method: camera pixel x binning / "
+                    "magnification. For simulated scans choose 'Simulation' as light sheet.")
+        thick = self.spin_sheet_fwhm.value() / self.pixel_um
+        if thick > image_width / 2:
+            return (f"The light sheet would be {thick:.0f} px thick in images {image_width} px "
+                    "wide. Check pixel size and light sheet under Method; for simulated scans "
+                    "choose 'Simulation'.")
+        return None
+
     def fusion(self) -> Optional[FusionSettings]:
         """The fusion's settings; None = direct reconstruction."""
         if self.combo_method.currentData() != "fusion":
             return None
         more = self.details
         return FusionSettings(
-            sheet_fwhm_px=self.spin_sheet_fwhm.value(),
+            sheet_fwhm_px=self.spin_sheet_fwhm.value() / self.pixel_um,
             iterations=self.spin_fusion_iter.value(),
             smoothing=more.spin_fusion_tv.value(),
             regularizer=more.combo_reg.currentData(),
@@ -234,5 +321,5 @@ class MethodCard(QGroupBox):
             background=more.chk_background.isChecked(),
             register_views=more.chk_register.isChecked(),
             device=self.combo_device.currentData(),
-            optics=more.optics(),
+            optics=more.optics(self.pixel_um),
         )

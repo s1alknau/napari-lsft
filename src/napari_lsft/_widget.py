@@ -55,7 +55,7 @@ class ReconstructionWorker(QThread):
         self.progress.emit(int(current), int(total), str(stage))
 
 
-def _summary(info: dict) -> str:
+def _summary(info: dict, pixel_um: float) -> str:
     """What was found and done, for the message at the end."""
     parts = []
     if "axis_offset_px" in info:
@@ -66,7 +66,8 @@ def _summary(info: dict) -> str:
         parts.append(info["method"]
                      + (f" on {info['device']}" if info.get("device") else ""))
     if isinstance(info.get("attenuation"), dict):
-        parts.append(f"attenuation estimated {info['attenuation']['mu'] * 100:.2f}/100 px")
+        parts.append(f"attenuation estimated "
+                     f"{info['attenuation']['mu'] * 100 / pixel_um:.2f}/100 µm")
     parts += [info[key] for key in ("wobble", "normalize") if info.get(key)]
     return "; ".join(parts)
 
@@ -117,6 +118,11 @@ class LSFTReconstructionWidget(QWidget):
         data = self.data.stack()
         if data is None:
             return
+        problem = self.method.problem(data.shape[-1])
+        if problem:
+            show_info(problem)
+            return
+        self._pixel_um = self.method.pixel_um
         angle_start, angle_stop = self.data.angles()
         self._info = {}
         fusion = self.method.fusion()
@@ -147,7 +153,7 @@ class LSFTReconstructionWidget(QWidget):
         show_info(
             f"Reconstruction complete: {volume.shape} "
             f"(X={volume.shape[0]}, Y={volume.shape[1]}, Z={volume.shape[2]}); "
-            f"{_summary(self._info)}; took {took}")
+            f"{_summary(self._info, self._pixel_um)}; took {took}")
 
     def _on_error(self, msg):
         self.progress.stop()

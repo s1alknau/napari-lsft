@@ -214,13 +214,39 @@ def test_fusion_settings_show_when_chosen(recon):
     assert recon.axis.spin_axis_tilt.isEnabled()
 
 
+def test_optics_in_micrometres(recon):
+    method, details = recon.method, recon.method.details
+    pick(method.combo_method, "fusion")
+    method.spin_pixel.setValue(2)
+    details.spin_det_blur.setValue(1)
+    details.spin_atten.setValue(0.5)
+    fusion = method.fusion()
+    assert fusion.sheet_fwhm_px == 65 and fusion.optics.sheet_rayleigh == 700
+    assert fusion.optics.det_blur_px == 0.5
+    assert abs(fusion.optics.attenuation - 0.01) < 1e-9  # per px: twice that per um
+    # A simulation brings its own pixel size and gives the typed one back.
+    pick(method.combo_sheet, "Simulation: test scene")
+    assert method.fusion().sheet_fwhm_px == 3.5 and not method.spin_pixel.isEnabled()
+    pick(method.combo_sheet, "Simulation: small phantom")
+    pick(method.combo_sheet, "LSFT adapter (calculated)")
+    assert method.pixel_um == 2 and method.spin_pixel.isEnabled()
+    details.spin_waist.setValue(50)
+    assert method.combo_sheet.currentText() == "Own values"
+    assert method.fusion().optics.sheet_waist == 25 and method.spin_sheet_fwhm.value() == 130
+
+
 def test_fusion_from_the_panel(recon, viewer, messages, until):
     from test_reconstruction import scan
     viewer.add_image(scan(40, sheet_sigma=3.0)[:, :6], name="raw")
     pick(recon.method.combo_method, "fusion")
     pick(recon.method.combo_device, "cpu")
     recon.method.spin_fusion_iter.setValue(1)
-    recon.method.spin_sheet_fwhm.setValue(7)
+    recon.start()
+    assert "Enter the pixel size" in messages[-1]
+    recon.method.spin_pixel.setValue(2)
+    recon.start()
+    assert "65 px thick in images 48 px wide" in messages[-1]
+    recon.method.spin_sheet_fwhm.setValue(14)
     recon.start()
     until(lambda: recon.btn_reconstruct.isEnabled(), 60)
     assert "fusion, sheet FWHM 7.0 px, 1 passes" in messages[-1]

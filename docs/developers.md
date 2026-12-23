@@ -45,6 +45,8 @@ them to `reconstruct_volume`.
 - **a laser line**: `LASER_LINES` in `_panels/lasers.py`.
 - **a fusion setting**: a field in `_reconstruction/settings.py`, its effect in
   `fusion_core.py`, a control in `_panels/recon_method.py`.
+- **a light sheet** (other lenses): a line in `SHEETS` in
+  `_panels/recon_method.py`.
 - **a card**: a `QGroupBox` in its own file under `_panels/`, one line in the
   panel.
 
