@@ -17,14 +17,21 @@ from .settings import FusionSettings, Optics
 
 EPS = 1e-9
 
+#: Every update of a voxel is held back by this share of the weight that a
+#: subset of the views gives a voxel on average. Far from the axis the sheets of
+#: one subset lie further apart than they are thick: some voxels are seen only
+#: by a sheet's faint edge, and undamped those grew without end. In simulation
+#: 0.5 was better than 0.2 for thin and thick sheets, and lost no fine detail.
+DAMPING = 0.5
+
 
 # ---------------------------------------------------------------------------
 # Smoothing
 # ---------------------------------------------------------------------------
 
-def _tv_gradient(xp, u):
+def _tv_gradient(xp, u, mean):
     """d/du of the total variation (of u scaled to mean 1)."""
-    u = u / (u.mean() + EPS)
+    u = u / (mean + EPS)
     gx = xp.diff(u, axis=0, append=u[-1:]); gy = xp.diff(u, axis=1, append=u[:, -1:])
     gz = xp.diff(u, axis=2, append=u[:, :, -1:])
     m = xp.sqrt(gx * gx + gy * gy + gz * gz + 1e-6)
@@ -34,9 +41,9 @@ def _tv_gradient(xp, u):
              + xp.diff(pz, axis=2, prepend=xp.zeros_like(pz[:, :, :1])))
 
 
-def _hessian_gradient(xp, u):
+def _hessian_gradient(xp, u, mean):
     """d/du of sum |Hessian| (Frobenius), u scaled to mean 1."""
-    u = u / (u.mean() + EPS)
+    u = u / (mean + EPS)
     R = xp.roll
     pairs = ((0, 1), (0, 2), (1, 2))
     d2 = [R(u, -1, a) - 2 * u + R(u, 1, a) for a in range(3)]
@@ -68,6 +75,10 @@ class _ImageModel:
         self.centre = (N - 1) / 2.0
         z_sign = 1.0 if reverse_rotation else -1.0
         self.r = np.arange(n_y) - (n_y / 2.0 + offset)
+        #: The circle in a slice that the detector covered at every angle.
+        at = (np.arange(N) - self.centre) * self.scale
+        radius = max(1.0, min(-self.r[0], self.r[-1]))
+        self.covered = xp.asarray(np.hypot(at[:, None], at[None, :]) <= radius)
         #: Per view: direction along the detector row, and across the sheet.
         self.dirs = [((np.cos(th), z_sign * np.sin(th)), (-z_sign * np.sin(th), np.cos(th)))
                      for th in angles]
@@ -225,7 +236,14 @@ class _Slab:
                            if model.optics.attenuation > 0 else None)
         self.norms = self._norms()
         self.f += 1e-3 * max(float(self.f.mean()), EPS)
+        #: Limit for what is outside the circle.
+        self.brightest = float((self.f * model.covered).max())
         self._f_prev = self._step_prev = None
+
+    def _mean(self, f) -> float:
+        """Mean inside the circle; what is outside must not set the scale."""
+        inside = self.model.covered
+        return float((f * inside).sum() / (self.nx * inside.sum()))
 
     def _add_scattered(self, image):
         """Plus the part that is scattered in the tissue on its way out."""
@@ -247,6 +265,9 @@ class _Slab:
                     seen = self.light_left[k].astype(xp.float32) * seen
                 m.sampler(k, *self.shifts[k]).spread(seen.reshape(nx, -1), total)
             out.append(total)
+        #: Weight of "leave it as it is" in every update, see DAMPING.
+        self.steady = DAMPING * sum(
+            float((n * m.covered).sum()) for n in out) / (len(out) * nx * float(m.covered.sum()))
         return out
 
     def _project(self, y, k, dy, dz):
@@ -289,11 +310,15 @@ class _Slab:
                 sampler.spread(vals.reshape(self.nx, -1), num)
             den = norm
             if weight > 0:
-                den = den * xp.clip(1.0 + weight * gradient(xp, y), 0.2, None)
-            update = xp.where(norm > EPS, num / xp.maximum(den, EPS), 1.0)
+                den = den * xp.clip(1.0 + weight * gradient(xp, y, self._mean(y)), 0.2, None)
+            # Where these views hardly see a voxel their word counts little.
+            update = (num + self.steady) / (den + self.steady + EPS)
             # Bounded steps: where the model predicts ~0 but the data is not,
             # the ratio explodes.
             y = xp.nan_to_num(y * xp.clip(update, 0.0, 5.0), nan=0.0, posinf=0.0)
+            # Outside the circle a voxel is seen by few views, some only by
+            # the sheet's faint edge: nothing holds it back there.
+            y = xp.where(m.covered, y, xp.minimum(y, self.brightest))
         self._f_prev, self.f = self.f, y
 
     def refine(self):

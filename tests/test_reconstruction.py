@@ -137,13 +137,33 @@ def test_cpu_and_gpu_give_the_same():
 
 def test_sampler_spreads_as_it_reads():
     """``spread`` is the adjoint of ``read``: <read(a), b> == <a, spread(b)>."""
-    from napari_lsft._reconstruction.backends import CpuBackend
+    from napari_lsft._reconstruction.backends import CpuBackend, GpuBackend, import_cupy
     rng = np.random.default_rng(1)
-    ii, jj = rng.uniform(0, 19, (2, 500)).astype(np.float32)
+    ii, jj = rng.uniform(-2, 21, (2, 500)).astype(np.float32)  # also beyond the border
     a, b = rng.random((3, 20, 20), np.float32), rng.random((3, 500), np.float32)
-    sampler, spread = CpuBackend(2).sampler(20, ii, jj), np.zeros((3, 20, 20), np.float32)
-    sampler.spread(b, spread)
-    assert np.isclose((sampler.read(a) * b).sum(), (a * spread).sum(), rtol=1e-4)
+    backends = [CpuBackend(2)] + ([GpuBackend(import_cupy())] if gpu_name() else [])
+    for xp in backends:
+        sampler = xp.sampler(20, xp.asarray(ii), xp.asarray(jj))
+        spread = xp.zeros((3, 20, 20), np.float32)
+        sampler.spread(xp.asarray(b), spread)
+        read = xp.asnumpy(sampler.read(xp.asarray(a)))
+        assert np.isclose((read * b).sum(), (a * xp.asnumpy(spread)).sum(), rtol=1e-4)
+
+
+def test_fusion_stays_calm_with_few_views(monkeypatch):
+    """A thin sheet and few views: far from the axis a subset hardly sees some
+    voxels. Once those grew to a million times the sample's brightness."""
+    from napari_lsft._reconstruction import fusion_core
+    peaks, run_pass = [], fusion_core._Slab.run_pass
+
+    def watched(slab):
+        run_pass(slab)
+        peaks.append(float(slab.f.max()))
+    monkeypatch.setattr(fusion_core._Slab, "run_pass", watched)
+    vol = reconstruct_volume(scan(60), 0, 360, fusion=FusionSettings(
+        sheet_fwhm_px=2.4, iterations=15, device="cpu"))
+    assert max(peaks) < 3 * peaks[0]
+    assert match(vol) > 0.9
 
 
 def test_objective_blur_keeps_the_outermost_rows():

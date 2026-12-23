@@ -48,8 +48,9 @@ class _Backend:
     - ``free_memory()`` in bytes, ``release_memory()``
     - ``sampler(N, ii, jj)``: the points ``(ii, jj)`` of N x N slices.
       ``read(slices)`` gives ``(nx, N, N)`` -> ``(nx, points)``, bilinear and
-      0 outside; ``spread(values, out)`` is its adjoint: ``(nx, points)`` is
-      added to the slices ``out``.
+      0 beyond the outermost pixels' centres; ``spread(values, out)`` is its
+      exact adjoint: ``(nx, points)`` is added to the slices ``out``. A pixel
+      that is spread to but never read grows without end in the fusion.
     """
 
     def __init__(self, library):
@@ -103,10 +104,11 @@ class _GpuSampler:
         flat, vals = out.ravel(), values.ravel()
         i0 = cp.floor(I).astype(cp.int64); j0 = cp.floor(J).astype(cp.int64)
         fi = I - i0; fj = J - j0
+        read = (I >= 0) & (I <= N - 1) & (J >= 0) & (J <= N - 1)
         for di, dj, ww in ((0, 0, (1 - fi) * (1 - fj)), (1, 0, fi * (1 - fj)),
                            (0, 1, (1 - fi) * fj), (1, 1, fi * fj)):
             a = i0 + di; b = j0 + dj
-            ok = (a >= 0) & (a < N) & (b >= 0) & (b < N)
+            ok = read & (a < N) & (b < N)
             cupyx.scatter_add(flat, (X * N * N + a * N + b)[ok], (vals * ww)[ok].astype(cp.float32))
 
 
@@ -145,10 +147,11 @@ class _CpuSampler:
 
     def __init__(self, backend, N, ii, jj):
         self.backend, self.N, self.ii, self.jj = backend, N, ii, jj
-        self._matrices = {}
+        self._weights = None
 
-    def _matrix(self, reading: bool):
-        if reading not in self._matrices:
+    @property
+    def _matrix(self):
+        if self._weights is None:
             from scipy.sparse import csr_array
             N, n = self.N, self.ii.size
             i0 = np.floor(self.ii).astype(np.int32); j0 = np.floor(self.jj).astype(np.int32)
@@ -156,18 +159,17 @@ class _CpuSampler:
             a = np.stack([i0, i0 + 1, i0, i0 + 1], axis=1)
             b = np.stack([j0, j0, j0 + 1, j0 + 1], axis=1)
             w = np.stack([(1 - fi) * (1 - fj), fi * (1 - fj), (1 - fi) * fj, fi * fj], axis=1)
-            ok = (a >= 0) & (a < N) & (b >= 0) & (b < N)
-            if reading:  # a point beyond the outermost pixels' centres reads 0
-                ok &= ((self.ii >= 0) & (self.ii <= N - 1)
-                       & (self.jj >= 0) & (self.jj <= N - 1))[:, None]
+            read = ((self.ii >= 0) & (self.ii <= N - 1)
+                    & (self.jj >= 0) & (self.jj <= N - 1))
+            ok = read[:, None] & (a < N) & (b < N)
             rows = np.concatenate([[0], np.cumsum(ok.sum(axis=1))]).astype(np.int32)
-            self._matrices[reading] = csr_array(
+            self._weights = csr_array(
                 (w[ok].astype(np.float32), (a * N + b)[ok], rows), shape=(n, N * N))
-        return self._matrices[reading]
+        return self._weights
 
     def read(self, slices):
         nx = len(slices)
-        matrix = self._matrix(True)
+        matrix = self._matrix
         out = np.empty((nx, matrix.shape[0]), dtype=np.float32)
 
         def work(part):
@@ -176,7 +178,7 @@ class _CpuSampler:
         return out
 
     def spread(self, values, out):
-        matrix = self._matrix(False).T
+        matrix = self._matrix.T
 
         def work(part):
             out[part] += (matrix @ values[part].T).T.reshape(-1, self.N, self.N)
