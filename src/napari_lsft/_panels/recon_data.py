@@ -67,6 +67,12 @@ class DataCard(QGroupBox):
         """The light sheet a simulated scan was made with, None for others."""
         return None if self.layer is None else self.layer.metadata.get("light_sheet")
 
+    @property
+    def pixel_size(self) -> tuple:
+        """Pixel size in um and objective the scan was made with, or Nones."""
+        about = {} if self.layer is None else self.layer.metadata
+        return about.get("pixel_um"), about.get("objective")
+
     def _refresh_layers(self, *_args):
         current = self.combo_layer.currentText()
         self.combo_layer.blockSignals(True)  # the choice stays the same

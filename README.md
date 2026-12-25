@@ -97,11 +97,33 @@ The input should be a 3D array of shape `(n_angles, n_x, n_y)`:
 | Auto-center | Automatically estimate center of rotation |
 | Output size | Reconstructed slice size (auto = same as n_y) |
 | Downsample | Spatial downsampling factor (< 1 for faster preview). The size of the result is shown above **Reconstruct**; the axis and optics settings stay as for full resolution |
-| Pixel size | Multi-view fusion: size of an image pixel in the sample = camera pixel × binning / magnification |
+| Pixel size | Multi-view fusion: size of an image pixel in the sample = camera pixel × binning / magnification. Filled in by itself once the objective is measured, see [Pixel size of an objective](#pixel-size-of-an-objective) |
 | Light sheet | Multi-view fusion: fills in the sheet's thickness and shape in µm. The adapter's values are calculated, not measured. Simulated scans choose their own |
 | Interpolation | Linear (fast) or Cubic (quality) |
 | Pre-filter σ | Gaussian smoothing on sinograms before reconstruction |
 | Post-filter σ | Gaussian smoothing on reconstructed volume |
+
+### Pixel size of an objective
+
+Measure it once per objective, in the control panel under **Objective**:
+
+1. Choose the objective in place (**Add...** if it is missing) and connect the camera.
+2. Bring a reference of known size into focus, e.g. a stage micrometer.
+3. Press **Measure pixel size**, enter the line spacing (stage micrometer: often
+   10 µm) and press **Take image and measure**.
+4. Check that a blue line lies on every line of the reference, then **Save**.
+
+Without evenly spaced lines choose **Any known length** and put the ends of the
+blue line on two points of known distance.
+
+After changing the objective, choose it in the list: the plugin cannot see which
+one is in place. Every scan remembers the pixel size it was made with, also in
+its file, and the reconstruction uses it. Older scans keep theirs.
+
+- A value holds for one objective and one camera. Measure again after changing
+  the tube lens or camera adapter.
+- Daheng camera: binning is taken into account. ImSwitch does not tell the
+  binning: with another image size than when measuring, no value is filled in.
 
 ## Supported formats
 

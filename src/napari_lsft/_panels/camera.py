@@ -227,6 +227,7 @@ class CameraCard(QGroupBox):
         for w in (self.combo_source, self._pick, self._address,
                   self.combo_scene, self.combo_binning):
             w.setEnabled(not on)
+        self.panel.objective.refresh()
 
     def stop_live(self):
         if self._live is not None:

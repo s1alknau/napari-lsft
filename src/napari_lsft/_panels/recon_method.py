@@ -197,8 +197,11 @@ class MethodCard(QGroupBox):
         self.spin_pixel.setToolTip(
             "Size of one image pixel in the sample: camera pixel x binning / "
             "magnification. Example: 2.4 um x 4 / 10 = 0.96 um. Changes with "
-            "binning and objective, not with 'Downsample'.")
+            "binning and objective, not with 'Downsample'. Filled in by itself "
+            "if the objective was measured in the control panel.")
         self._basics.form.addRow("Pixel size:", self.spin_pixel)
+        self.lbl_pixel_from = label("", "hint")
+        self._basics.form.addRow("", self.lbl_pixel_from)
         self.combo_sheet = QComboBox()
         for name, _shape, _pixel in SHEETS:
             self.combo_sheet.addItem(name, name)
@@ -248,7 +251,10 @@ class MethodCard(QGroupBox):
         self.details = FusionDetails()
         self.details_card = Collapsible("Fusion details", self.details)
         self._own_sheet = None  # the choice a simulated scan has replaced
-        self._own_pixel = 0.0  # what was typed, while a simulation's is shown
+        self._own_pixel = 0.0  # what was typed, while another one is shown
+        self._scan_pixel = None  # (um, objective) that came with the scan
+        self._filling = False  # the pixel size is changing, but not by hand
+        self.spin_pixel.valueChanged.connect(self._pixel_typed)
         self.combo_sheet.currentIndexChanged.connect(self._sheet_chosen)
         for spin in (self.spin_sheet_fwhm, self.details.spin_rayleigh, self.details.spin_waist):
             spin.valueChanged.connect(self._sheet_edited)
@@ -274,15 +280,36 @@ class MethodCard(QGroupBox):
             spin.blockSignals(True)  # not an edit of the user's
             spin.setValue(value)
             spin.blockSignals(False)
-        if self.spin_pixel.isEnabled():
-            self._own_pixel = self.spin_pixel.value()
-        self.spin_pixel.setEnabled(pixel is None)
-        self.spin_pixel.setValue(self._own_pixel if pixel is None else pixel)
+        self._fill_pixel(pixel)
         self._show_pixels()
 
-    def follow_scan(self, light_sheet: Optional[str]):
-        """Use a simulated scan's own light sheet; give the user's choice back
-        for the next scan that is not simulated."""
+    def _fill_pixel(self, simulated: Optional[float] = None):
+        """The simulation's pixel size, else the scan's, else the typed one."""
+        self.spin_pixel.setEnabled(simulated is None)
+        value, source = self._own_pixel, ""
+        if simulated is not None:
+            value = simulated
+        elif self._scan_pixel is not None:
+            value = self._scan_pixel[0]
+            source = f"measured, from the scan ({self._scan_pixel[1]})"
+        self._filling = True
+        self.spin_pixel.setValue(value)
+        self._filling = False
+        self.lbl_pixel_from.setText(source)
+        self.lbl_pixel_from.setVisible(bool(source))
+
+    def _pixel_typed(self, value):
+        if not self._filling:  # typed: counts more than what came with the scan
+            self._own_pixel, self._scan_pixel = value, None
+            self.lbl_pixel_from.setVisible(False)
+
+    def follow_scan(self, light_sheet: Optional[str], pixel_um: Optional[float] = None,
+                    objective: Optional[str] = None):
+        """Use the pixel size measured for the scan and a simulated scan's own
+        light sheet; give the user's own back for scans without them."""
+        self._scan_pixel = (pixel_um, objective or "objective unknown") if pixel_um else None
+        if not (self.combo_sheet.currentData() or "").startswith("Simulation"):
+            self._fill_pixel()
         if light_sheet:
             if self._own_sheet is None:
                 self._own_sheet = self.combo_sheet.currentIndex()

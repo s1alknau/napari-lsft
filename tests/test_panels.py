@@ -331,3 +331,120 @@ def test_fusion_from_the_panel(recon, viewer, messages, until):
     until(lambda: recon.btn_reconstruct.isEnabled(), 60)
     assert "fusion, sheet FWHM 7.0 px, 1 passes" in messages[-1]
     assert "on CPU" in messages[-1]
+
+
+class ReferenceCamera:
+    """Looks at the 100 um grid of the test scene (4 um per pixel)."""
+    camera_id, binning = "Test camera", None
+
+    def __init__(self):
+        from napari_lsft._devices.scene import SceneRig
+        self.scene = SceneRig()
+        self.at = (-1400, 1400, 10)
+
+    def get_frame(self):
+        noise = np.random.default_rng(0).normal(0, 0.01, (240, 240))
+        return self.scene.render(*self.at) + noise
+
+
+def test_measure_the_pixel_size(control, viewer, messages):
+    card = control.objective
+    assert not card.btn_measure.isEnabled()  # no camera yet
+    control.source = camera = ReferenceCamera()
+    card.refresh()
+    card.combo.setCurrentText("10x")
+    assert "Not measured" in card.lbl_pixel.text() and card.for_scan()((240, 240)) == {}
+    other = viewer.add_image(np.zeros((5, 5)), name="something")
+    card.spin_um.setValue(100)
+    card.measure()
+    assert "Check: a blue line" in card.lbl_result.text() and not other.visible
+    assert len(viewer.layers["LSFT reference lines"].data) in (9, 10)
+    card.save()
+    assert len(viewer.layers) == 1 and other.visible
+    about = card.for_scan()((240, 240))
+    assert about["pixel_um"] == pytest.approx(4, rel=5e-3) and about["objective"] == "10x"
+    assert card.for_scan()((120, 120)) == {}  # binned, but the camera cannot say so
+    # Another objective has its own; the first one is not forgotten.
+    card.combo.setCurrentText("20x")
+    assert card.for_scan()((240, 240)) == {}
+    card.measure()
+    assert "about 2 µm is expected" in card.lbl_result.text()  # it is still the 10x
+    card.spin_um.setValue(50)
+    assert "expected" not in card.lbl_result.text()
+    card.combo.setCurrentText("10x")
+    assert not card.btn_save.isEnabled()
+    from napari_lsft._panels.objective import ObjectiveCard
+    again = ObjectiveCard(control)  # after a restart
+    assert again.name == "10x" and again.for_scan()((240, 240)) == about
+    # A camera that knows its binning: any may be used later.
+    camera.binning, camera.camera_id = 2, "Daheng 1"
+    card.refresh()
+    card.spin_um.setValue(100)
+    card.measure()
+    card.save()
+    camera.binning = 4
+    assert card.for_scan()((1, 1))["pixel_um"] == pytest.approx(8, rel=5e-3)
+
+
+def test_measure_a_known_length(control, viewer, messages):
+    card = control.objective
+    control.source = camera = ReferenceCamera()
+    card.refresh()
+    camera.at = (0, 0, 30)  # the polyp: no lines to be found
+    card.measure()
+    assert "No evenly spaced lines" in card.lbl_result.text() and not card.btn_save.isEnabled()
+    pick(card.combo_reference, "length")
+    card.spin_um.setValue(600)
+    card.measure()
+    line = viewer.layers["LSFT reference lines"]
+    line.data = [np.array([[20.0, 30.0], [140.0, 120.0]])]
+    assert "4 µm per pixel (150.0 px long)" in card.lbl_result.text()
+    card.save()
+    assert card.for_scan()((240, 240))["pixel_um"] == 4
+
+
+def test_the_scan_takes_its_pixel_size_along(control, recon, viewer, messages, until, tmp_path):
+    pick(control.camera.combo_source, "simulated")
+    pick(control.camera.combo_scene, False)
+    control.camera.connect_camera()
+    card = control.objective
+    card._known[card.name]["SimulatedRig"] = {"um": 1.5, "shape": [48, 96], "date": "x"}
+    control.lasers.rows[1][2].setChecked(True)
+    control.scan.chk_auto_galvo.setChecked(False)
+    control.scan.chk_reconstruct.setChecked(False)
+    control.scan.spin_nangles.setValue(4)
+    control.scan.spin_settle.setValue(0)
+    for name in ("raw.h5", "raw.zarr"):
+        control.scan.edit_out.setText(str(tmp_path / name))
+        control.scan.start()
+        until(lambda: control.scan.btn_acquire.isEnabled())
+        from napari_lsft._reader import napari_get_reader
+        path = str(tmp_path / name)
+        meta = napari_get_reader(path)(path)[0][1]["metadata"]
+        assert meta["pixel_um"] == 1.5 and meta["objective"] == card.name
+        assert meta["light_sheet"] == "Simulation: small phantom"
+    assert viewer.layers["LSFT raw stack"].metadata["pixel_um"] == 1.5
+    control.lasers.btn_all_off.click()
+    control.camera.disconnect_camera()
+
+
+def test_pixel_size_follows_the_scan(recon, viewer):
+    method, choose = recon.method, recon.data.combo_layer.setCurrentText
+    pick(method.combo_method, "fusion")
+    method.spin_pixel.setValue(2.5)
+    stack = np.zeros((4, 48, 96))
+    viewer.add_image(stack, name="a", metadata={"pixel_um": 1.04, "objective": "10x"})
+    viewer.add_image(stack, name="b", metadata={"pixel_um": 0.52, "objective": "20x"})
+    viewer.add_image(stack, name="old")
+    viewer.add_image(stack, name="sim", metadata={
+        "light_sheet": "Simulation: test scene", "pixel_um": 3.99, "objective": "10x"})
+    for name, um, said in (("a", 1.04, "10x"), ("b", 0.52, "20x"), ("sim", 4.0, ""),
+                           ("a", 1.04, "10x"), ("old", 2.5, ""), ("sim", 4.0, ""),
+                           ("old", 2.5, ""), ("b", 0.52, "20x")):
+        choose(name)
+        assert method.pixel_um == um and said in method.lbl_pixel_from.text()
+        assert method.lbl_pixel_from.isHidden() == (not said)
+    method.spin_pixel.setValue(0.6)  # typed: counts for this scan ...
+    assert method.pixel_um == 0.6 and method.lbl_pixel_from.isHidden()
+    choose("a")  # ... but not for the next one
+    assert method.pixel_um == 1.04

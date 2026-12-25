@@ -32,6 +32,14 @@ import numpy as np
 class FrameSource(ABC):
     """Abstract source of camera frames."""
 
+    #: Pixels averaged in both directions; None = the source cannot tell.
+    binning: Optional[int] = None
+
+    @property
+    def camera_id(self) -> str:
+        """Tells cameras apart: a measured pixel size holds for one of them."""
+        return type(self).__name__
+
     @abstractmethod
     def open(self) -> "FrameSource":
         """Prepare the source (connect / start acquisition). Returns self."""
@@ -77,6 +85,10 @@ class ImSwitchHTTPSource(FrameSource):
         self.timeout = timeout
         self._requests = None
         self.base = None
+
+    @property
+    def camera_id(self) -> str:
+        return f"ImSwitch {self.detector or ''}".strip()
 
     def _url(self, scheme: str) -> str:
         return f"{scheme}://{self.host}:{self.port}"
@@ -214,6 +226,10 @@ class GxipySource(FrameSource):
         self._features = None
         self._lock = threading.RLock()
         self._fire = None  # asks for an external pulse; None = by software
+
+    @property
+    def camera_id(self) -> str:
+        return f"Daheng {self.sn}"
 
     # ---- features ----
     def _set(self, kind: str, name: str, value, required: bool = False) -> bool:

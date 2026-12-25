@@ -11,6 +11,7 @@ Everything is in `src/napari_lsft`.
 | `_devices/` | boards, cameras, stage, simulation. No Qt |
 | `_reconstruction/` | the calculation: axis, corrections, direct method, fusion. No Qt, no devices |
 | `_acquire.py` | the scan loop: turn, wait, take an image |
+| `_pixel_size.py` | finds the evenly spaced lines of a reference object. No Qt |
 | `_reader.py`, `_writer.py` | file formats |
 
 ```mermaid
@@ -39,7 +40,9 @@ them to `reconstruct_volume`.
 ## How to add ...
 
 - **a camera**: a `FrameSource` in `_devices/camera.py`, a line in
-  `make_frame_source`, an entry in the source list of `_panels/camera.py`.
+  `make_frame_source`, an entry in the source list of `_panels/camera.py`. Set
+  `binning` if the camera knows it and `camera_id` if there can be several: the
+  measured pixel sizes are kept per camera.
 - **a stage**: a `Stage` in `_devices/stage.py`, an entry in the drive list of
   `_panels/stage.py`.
 - **a laser line**: `LASER_LINES` in `_panels/lasers.py`.

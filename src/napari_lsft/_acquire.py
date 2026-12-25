@@ -45,6 +45,7 @@ def acquire_stack(
     move_stage: Optional[dict] = None,
     transpose: bool = False,
     output: Optional[str] = None,
+    about: Optional[Callable[[tuple], dict]] = None,
     return_stack: bool = True,
     progress_callback: Optional[Callable[[int, int], None]] = None,
 ):
@@ -88,6 +89,9 @@ def acquire_stack(
         If given, raw frames are written incrementally to this HDF5/Zarr path
         (by extension), one angle at a time - crash-safe and RAM-friendly for
         long scans.
+    about : callable, optional
+        ``about(shape of a camera image)`` returns what to store with the
+        frames in ``output``, such as ``{"pixel_um": 0.96}``.
     return_stack : bool
         If True (default), also return the full stack in memory. Set False for
         very large scans that are streamed to ``output`` instead.
@@ -156,6 +160,8 @@ def acquire_stack(
             if settle > 0:
                 time.sleep(settle)
             frame = np.asarray(source.get_frame())
+            if writer is not None and about is not None and i == 0:
+                writer.attrs.update(about(frame.shape))
             if transpose:
                 frame = frame.T
             if writer is not None:

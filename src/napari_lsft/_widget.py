@@ -121,7 +121,7 @@ class LSFTReconstructionWidget(QWidget):
         finish_panel(content)
 
     def _stack_changed(self):
-        self.method.follow_scan(self.data.light_sheet)
+        self.method.follow_scan(self.data.light_sheet, *self.data.pixel_size)
         self._show_result_size()
 
     def _show_result_size(self, *_):

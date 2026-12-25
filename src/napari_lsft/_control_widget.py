@@ -26,6 +26,7 @@ from ._devices.lsft_board import ESP32Controller
 from ._panels.boards import BoardsCard
 from ._panels.camera import CameraCard
 from ._panels.lasers import LasersCard
+from ._panels.objective import ObjectiveCard
 from ._panels.rotation import RotationCard
 from ._panels.scan import ScanCard
 from ._panels.sheet import SheetCard
@@ -48,6 +49,7 @@ class LSFTControlWidget(QWidget):
         self.source: Optional[FrameSource] = None
 
         self.boards = BoardsCard(self)
+        self.objective = ObjectiveCard(self)
         self.camera = CameraCard(self)
         self.lasers = LasersCard(self)
         self.sheet = SheetCard(self)
@@ -66,8 +68,8 @@ class LSFTControlWidget(QWidget):
         content, layout, footer = build_panel(self)
         layout.addWidget(label("LSFT Control", "title"))
         layout.addWidget(label("Connect, set up the light, then scan", "hint"))
-        for card in (self.boards, self.camera, self.lasers, self.sheet, self.rotation,
-                     Collapsible("Stage and focus", self.stage), self.scan):
+        for card in (self.boards, self.camera, self.objective, self.lasers, self.sheet,
+                     self.rotation, Collapsible("Stage and focus", self.stage), self.scan):
             layout.addWidget(card)
         layout.addStretch()
 

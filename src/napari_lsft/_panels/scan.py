@@ -193,6 +193,15 @@ class ScanCard(QGroupBox):
             # The sweep the acquisition switches on is the one set here.
             self.panel.galvo.set_sheet(**self.panel.sheet.settings())
 
+        # A simulated scan says which light sheet it was made with, so that the
+        # reconstruction does not calculate with the real adapter's. The pixel
+        # size is that of the objective in place now.
+        sheet = getattr(self.panel.source, "light_sheet", None)
+        pixel = self.panel.objective.for_scan()
+
+        def about(shape):
+            return {**pixel(shape), **({"light_sheet": sheet} if sheet else {})}
+
         params = dict(
             n_angles=self.spin_nangles.value(),
             angle_start=self.spin_astart.value(),
@@ -203,6 +212,7 @@ class ScanCard(QGroupBox):
             settle=self.spin_settle.value(),
             output=self.edit_out.text().strip() or None,
             transpose=self.chk_transpose.isChecked(),
+            about=about,
         )
         self.panel.camera.stop_live()  # the scan needs the camera to itself
         self._galvo_triggered = (self.panel.camera.combo_source.currentData() == "gxipy"
@@ -210,7 +220,7 @@ class ScanCard(QGroupBox):
         if self._galvo_triggered and not self._use_galvo_trigger():
             return
         self._reconstruct_after = self.chk_reconstruct.isChecked()
-        self._acq_params = params
+        self._acq_params = dict(params, measured=self.panel.objective.is_measured)
 
         self.progress_bar.setVisible(True)
         self.progress_bar.setMaximum(params["n_angles"])
@@ -248,11 +258,13 @@ class ScanCard(QGroupBox):
             show_info(f"Acquisition saved to {result}")
             return
 
-        # A simulated scan says which light sheet it was made with, so that the
-        # reconstruction does not calculate with the real adapter's.
-        sheet = getattr(self.panel.source, "light_sheet", None)
-        self.panel.viewer.add_image(result, name="LSFT raw stack",
-                                    metadata={"light_sheet": sheet} if sheet else {})
+        shape = result.shape[1:]
+        about = self._acq_params["about"](
+            shape[::-1] if self._acq_params["transpose"] else shape)
+        self.panel.viewer.add_image(result, name="LSFT raw stack", metadata=about)
+        if self._acq_params["measured"] and "pixel_um" not in about:
+            show_info("The images have another size than when the pixel size was "
+                      "measured (binning?): measure it again under Objective.")
 
         # The volume has the image's width twice: a full-size image makes tens
         # of gigabytes, which would take napari down with it.
