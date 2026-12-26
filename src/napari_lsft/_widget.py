@@ -25,6 +25,7 @@ from ._panels.recon_data import VOLUME, DataCard
 from ._panels.recon_method import MethodCard
 from ._panels.recon_output import OutputSettings
 from ._panels.recon_save import SaveCard
+from ._panels.recon_show import ShowCard
 from ._panels.style import (Collapsible, build_panel, button, finish_panel, label,
                             status_text)
 from ._panels.tooltips import slow_tooltips
@@ -95,6 +96,7 @@ class LSFTReconstructionWidget(QWidget):
         self.output = OutputSettings()
         self.contrast = ContrastCard(napari_viewer)
         self.capillary = CapillaryCard(napari_viewer)
+        self.show_card = ShowCard(napari_viewer)
         self.save = SaveCard(napari_viewer)
         self.progress = ProgressDisplay(self)
         self.btn_reconstruct = button("Reconstruct", self.start, "primary")
@@ -114,7 +116,7 @@ class LSFTReconstructionWidget(QWidget):
                      Collapsible("Rotation axis and corrections", self.axis),
                      self.method.details_card,
                      Collapsible("Output and filters", self.output), self.contrast,
-                     self.capillary, self.save):
+                     self.capillary, self.show_card, self.save):
             layout.addWidget(card)
         layout.addStretch()
         # Always in reach, wherever the panel is scrolled to.
@@ -157,6 +159,7 @@ class LSFTReconstructionWidget(QWidget):
             show_info(problem)
             return
         self._pixel_um = self.method.pixel_um
+        self._voxel_um = self._pixel_um / self.output.spin_downsample.value()
         angle_start, angle_stop = self.data.angles()
         self._info = {}
         fusion = self.method.fusion()
@@ -179,7 +182,7 @@ class LSFTReconstructionWidget(QWidget):
         self.progress.stop()
         self.btn_reconstruct.setEnabled(True)
         layer = self.viewer.add_image(
-            volume, name=VOLUME, rendering="mip",
+            volume, name=VOLUME, rendering="mip", metadata={"voxel_um": self._voxel_um},
             colormap="magma", contrast_limits=display_limits(volume))
         layer.contrast_limits_range = (0, 1)  # the slider's full travel
         if self.viewer.dims.ndisplay != 3:

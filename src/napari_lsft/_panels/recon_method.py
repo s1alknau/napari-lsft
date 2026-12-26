@@ -23,6 +23,12 @@ SHEETS = (
 )
 
 
+def voxel_um(about: dict) -> float:
+    """Pixel size in um of a scan with this metadata, 0 if unknown."""
+    sheets = {name: pixel for name, _shape, pixel in SHEETS}
+    return sheets.get(about.get("light_sheet")) or about.get("pixel_um") or 0.0
+
+
 class FusionDetails(FormWidget):
     """The fusion's finer settings: corrections, smoothing, image model."""
 

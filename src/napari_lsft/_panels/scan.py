@@ -17,6 +17,7 @@ from .._acquire import acquire_stack
 from .._devices.galvo import sheet_max_hz, whole_sweeps
 from .._reconstruction import display_limits, reconstruct_volume
 from .recon_data import RAW_STACK, VOLUME
+from .recon_method import voxel_um
 from .style import button
 
 
@@ -293,6 +294,7 @@ class ScanCard(QGroupBox):
                       + (f" - {info['axis_warning']}" if info.get("axis_warning") else ""))
             layer = self.panel.viewer.add_image(
                 volume, name=VOLUME, rendering="mip",
+                metadata={"voxel_um": voxel_um(about)},
                 colormap="magma", contrast_limits=display_limits(volume))
             layer.contrast_limits_range = (0, 1)  # the slider's full travel
             if self.panel.viewer.dims.ndisplay != 3:

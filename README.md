@@ -84,6 +84,16 @@ before exporting. The plugin finds the inner edge of the wall in every volume
 and fills in its radius. Type another value to correct it; **Find** brings the
 found one back. The result is a new layer, the original stays.
 
+For talks, under **Scale bar and video**:
+
+- **Scale bar** shows one in the image. It needs the voxel size, which comes
+  with volumes calculated here if the pixel size was known; type it for others.
+  While it is on, napari's coordinates are micrometers.
+- **Save video...** films one full turn around the capillary, from the view as
+  it is. The MP4 (Full HD, H.264) can be dragged onto a PowerPoint slide; for
+  an endless turn choose *Loop until Stopped* under *Playback*. A GIF works
+  too, with fewer pictures and colours.
+
 ### Input data format
 
 The input should be a 3D array of shape `(n_angles, n_x, n_y)`:

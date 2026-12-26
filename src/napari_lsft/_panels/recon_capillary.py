@@ -172,7 +172,7 @@ class CapillaryCard(QGroupBox):
         else:
             result = self.viewer.add_image(
                 volume, name=f"{source.name} without capillary", scale=source.scale,
-                translate=source.translate, rendering=source.rendering,
+                translate=source.translate, units=source.units, metadata=dict(source.metadata), rendering=source.rendering,
                 colormap=source.colormap, gamma=source.gamma,
                 contrast_limits=source.contrast_limits)
             result.contrast_limits_range = source.contrast_limits_range
