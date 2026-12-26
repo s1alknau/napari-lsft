@@ -215,11 +215,68 @@ def test_remove_the_capillary(recon, viewer, messages):
     card.spin_radius.setValue(30)  # again, from the original, into the same layer
     card.btn_remove.click()
     assert len(viewer.layers) == 2 and 0 < np.count_nonzero(result.data) < outside
-    # Without a capillary nothing is cut off the sample.
-    card.spin_radius.setValue(0)
-    viewer.add_image(tube(wall=0, filling=0), name="LSFT Reconstruction")
+
+
+def test_the_radius_is_filled_in(recon, viewer, messages, until):
+    from test_capillary import RADIUS, tube
+    card, spin = recon.capillary, recon.capillary.spin_radius
+    first = viewer.add_image(tube(), name="LSFT Reconstruction")
+    until(lambda: spin.value() > 0)
+    found = spin.value()
+    assert RADIUS - 5 < found < RADIUS + 1 and "found" in card.lbl_found.text()
+    spin.setValue(40)
+    assert "by hand" in card.lbl_found.text()
+    # Another volume gets its own, the typed one stays with the first.
+    second = viewer.add_image(tube(sample_at=30.0), name="LSFT Reconstruction")
+    until(lambda: spin.value() != 40)
+    assert RADIUS - 5 < spin.value() < RADIUS + 1
+    viewer.layers.selection.active = first
+    until(lambda: spin.value() == 40)
     card.btn_remove.click()
-    assert len(viewer.layers) == 3 and "Nothing was removed" in messages[-1]
+    result = viewer.layers["LSFT Reconstruction without capillary"]
+    r = np.hypot(*(np.mgrid[:160, :160] - np.array([82, 75])[:, None, None]))
+    assert result.data[:, r > 42].max() == 0 and result.data[:, r < 38].max() > 0
+    viewer.layers.selection.active = result  # the field stays with its original
+    until(lambda: not card._later.isActive())
+    assert spin.value() == 40
+    card.btn_find.click()
+    assert spin.value() == found and second.visible
+    viewer.layers.clear()
+    until(lambda: spin.value() == 0)
+
+
+def test_contrast(recon, viewer, messages, until):
+    from test_capillary import tube
+    from napari_lsft._reconstruction import display_limits
+    card = recon.contrast
+    card.btn_auto.click()
+    assert "No reconstruction" in messages[-1]
+    volume = tube()
+    layer = viewer.add_image(volume, name="LSFT Reconstruction", contrast_limits=(0.0, 0.5))
+    until(lambda: card.spin_white.value() == 0.5)
+    card.btn_auto.click()
+    np.testing.assert_allclose(layer.contrast_limits, display_limits(volume))
+    assert abs(card.spin_white.value() - layer.contrast_limits[1]) < 0.001
+    card.spin_white.setValue(0.3)
+    assert layer.contrast_limits[1] == 0.3
+    card.spin_black.setValue(0.4)  # above white: white makes room
+    assert layer.contrast_limits[0] == 0.4 < layer.contrast_limits[1]
+    card.spin_white.setValue(0.0)
+    assert layer.contrast_limits[0] == 0 < layer.contrast_limits[1]
+    layer.contrast_limits = (0.1, 0.9)  # napari's own slider
+    assert (card.spin_black.value(), card.spin_white.value()) == (0.1, 0.9)
+    viewer.layers.clear()
+    until(lambda: "as soon as" in card.lbl_layer.text())
+
+
+def test_a_doubtful_radius_warns(recon, viewer, messages, until):
+    """No capillary to see: the edge found belongs to the sample."""
+    from test_capillary import tube
+    source = viewer.add_image(tube(wall=0, filling=0), name="LSFT Reconstruction")
+    until(lambda: "volume" not in recon.capillary.lbl_found.text())
+    assert "bright parts" in recon.capillary.lbl_found.text()
+    recon.capillary.btn_remove.click()
+    assert "original volume is kept" in messages[-1] and source.data.max() > 0.5
 
 
 def test_fusion_settings_show_when_chosen(recon):

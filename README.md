@@ -75,9 +75,14 @@ pip install -e .
 5. Click **Reconstruct**
 6. Export result as TIFF or HDF5
 
+A new volume is shown with a contrast that fits it. To change it, type other
+values for black and white under **Contrast**; **Auto** brings the fitting ones
+back. Only the display changes, not the data.
+
 To see the sample without the capillary's wall, press **Remove capillary**
-before exporting. The plugin finds the inner edge of the wall by itself; if it
-does not, type the radius. The result is a new layer, the original stays.
+before exporting. The plugin finds the inner edge of the wall in every volume
+and fills in its radius. Type another value to correct it; **Find** brings the
+found one back. The result is a new layer, the original stays.
 
 ### Input data format
 
