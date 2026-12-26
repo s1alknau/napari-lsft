@@ -20,7 +20,7 @@ from qtpy.QtWidgets import QWidget
 from ._panels.progress import ProgressDisplay
 from ._panels.recon_axis import AxisSettings
 from ._panels.recon_capillary import CapillaryCard
-from ._panels.recon_data import DataCard
+from ._panels.recon_data import VOLUME, DataCard
 from ._panels.recon_method import MethodCard
 from ._panels.recon_output import OutputSettings
 from ._panels.recon_save import SaveCard
@@ -177,7 +177,7 @@ class LSFTReconstructionWidget(QWidget):
         self.progress.stop()
         self.btn_reconstruct.setEnabled(True)
         layer = self.viewer.add_image(
-            volume, name="LSFT Reconstruction", rendering="mip",
+            volume, name=VOLUME, rendering="mip",
             colormap="magma", contrast_limits=display_limits(volume))
         layer.contrast_limits_range = (0, 1)  # the slider's full travel
         if self.viewer.dims.ndisplay != 3:

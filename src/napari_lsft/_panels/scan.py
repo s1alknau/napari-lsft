@@ -16,6 +16,7 @@ from qtpy.QtWidgets import (
 from .._acquire import acquire_stack
 from .._devices.galvo import sheet_max_hz, whole_sweeps
 from .._reconstruction import display_limits, reconstruct_volume
+from .recon_data import RAW_STACK, VOLUME
 from .style import button
 
 
@@ -261,7 +262,7 @@ class ScanCard(QGroupBox):
         shape = result.shape[1:]
         about = self._acq_params["about"](
             shape[::-1] if self._acq_params["transpose"] else shape)
-        self.panel.viewer.add_image(result, name="LSFT raw stack", metadata=about)
+        self.panel.viewer.add_image(result, name=RAW_STACK, metadata=about)
         if self._acq_params["measured"] and "pixel_um" not in about:
             show_info("The images have another size than when the pixel size was "
                       "measured (binning?): measure it again under Objective.")
@@ -291,7 +292,7 @@ class ScanCard(QGroupBox):
                       f"{info.get('wobble', '')}"
                       + (f" - {info['axis_warning']}" if info.get("axis_warning") else ""))
             layer = self.panel.viewer.add_image(
-                volume, name="LSFT Reconstruction", rendering="mip",
+                volume, name=VOLUME, rendering="mip",
                 colormap="magma", contrast_limits=display_limits(volume))
             layer.contrast_limits_range = (0, 1)  # the slider's full travel
             if self.panel.viewer.dims.ndisplay != 3:

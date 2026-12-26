@@ -13,6 +13,11 @@ from qtpy.QtWidgets import (
 
 from .style import button, label
 
+#: Layer names: what a scan delivers and what is calculated from it. napari
+#: appends a number to the second one of a name.
+RAW_STACK = "LSFT raw stack"
+VOLUME = "LSFT Reconstruction"
+
 
 class DataCard(QGroupBox):
     """The raw stack and the angles it was taken at."""
@@ -29,7 +34,7 @@ class DataCard(QGroupBox):
         self.lbl_data = label("", "hint")
         self.combo_layer.currentIndexChanged.connect(self._update_data_info)
         self._refresh_layers()
-        self.viewer.layers.events.inserted.connect(self._refresh_layers)
+        self.viewer.layers.events.inserted.connect(self._layer_added)
         self.viewer.layers.events.removed.connect(self._refresh_layers)
         row = QHBoxLayout()
         row.addWidget(self.combo_layer, 1)
@@ -73,12 +78,19 @@ class DataCard(QGroupBox):
         about = {} if self.layer is None else self.layer.metadata
         return about.get("pixel_um"), about.get("objective")
 
+    def _layer_added(self, event):
+        self._refresh_layers()
+        if event.value.name.startswith(RAW_STACK):  # just scanned: it is meant
+            self.combo_layer.setCurrentIndex(self.combo_layer.findText(event.value.name))
+
     def _refresh_layers(self, *_args):
+        """List the stacks, but no volumes: they are results already."""
         current = self.combo_layer.currentText()
         self.combo_layer.blockSignals(True)  # the choice stays the same
         self.combo_layer.clear()
         for layer in self.viewer.layers:
-            if isinstance(layer, Image) and layer.data.ndim >= 3:
+            if (isinstance(layer, Image) and layer.data.ndim >= 3
+                    and not layer.name.startswith(VOLUME)):
                 self.combo_layer.addItem(layer.name)
         idx = self.combo_layer.findText(current)
         if idx >= 0:

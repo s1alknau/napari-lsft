@@ -69,7 +69,8 @@ pip install -e .
 
 1. Open napari
 2. Go to **Plugins → LSFT Reconstruction**
-3. Load your rotational data (TIFF stack, HDF5, or Zarr)
+3. Load your rotational data (TIFF stack, HDF5, or Zarr); a new scan is chosen
+   by itself
 4. Configure geometry (angle range, center of rotation)
 5. Click **Reconstruct**
 6. Export result as TIFF or HDF5

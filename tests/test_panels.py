@@ -428,6 +428,26 @@ def test_the_scan_takes_its_pixel_size_along(control, recon, viewer, messages, u
     control.camera.disconnect_camera()
 
 
+def test_only_raw_stacks_are_offered(recon, viewer):
+    combo, stack = recon.data.combo_layer, np.zeros((4, 8, 8))
+
+    def offered():
+        return [combo.itemText(i) for i in range(combo.count())]
+    result = viewer.add_image(stack, name="LSFT Reconstruction")
+    viewer.add_image(stack, name="LSFT Reconstruction without capillary")
+    assert offered() == [] and recon.data.layer is None
+    viewer.add_image(stack, name="my file")
+    viewer.add_image(stack, name="another file")
+    assert combo.currentText() == "my file"  # a file does not change the choice
+    for name in ("LSFT raw stack", "LSFT raw stack [1]"):  # a new scan does
+        viewer.add_image(stack, name="LSFT raw stack")
+        assert combo.currentText() == name
+    viewer.add_image(stack, name="LSFT Reconstruction")
+    viewer.layers.remove(result)
+    assert combo.currentText() == "LSFT raw stack [1]"
+    assert offered() == ["my file", "another file", "LSFT raw stack", "LSFT raw stack [1]"]
+
+
 def test_pixel_size_follows_the_scan(recon, viewer):
     method, choose = recon.method, recon.data.combo_layer.setCurrentText
     pick(method.combo_method, "fusion")
