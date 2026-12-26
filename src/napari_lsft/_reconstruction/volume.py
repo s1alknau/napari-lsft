@@ -269,8 +269,11 @@ def display_limits(volume):
     """Contrast limits that show the sample and keep the noise dark.
 
     Splits the voxels into background and sample (Otsu); black is just above
-    the background's noise, white the sample's brightest 0.5 %. For display
-    only -- the volume itself is not changed.
+    the background's noise, white the sample's brightest 0.5 %. Beads and
+    other small bright spots are too few voxels to count there, but the 3D
+    view shows the brightest voxel along each line of sight: so white is at
+    least the brightest 0.5 % of such a view. For display only -- the volume
+    itself is not changed.
     """
     from skimage.filters import threshold_otsu
 
@@ -280,5 +283,6 @@ def display_limits(volume):
     t = threshold_otsu(v)
     back, sample = v[v <= t], v[v > t]
     lo = min(float(back.mean() + 2 * back.std()), float(t))
-    hi = float(np.percentile(sample, 99.5))
+    views = [np.percentile(volume.max(axis=a), 99.5) for a in range(volume.ndim)]
+    hi = max(float(np.percentile(sample, 99.5)), float(np.median(views)))
     return (lo, hi) if hi > lo else (0.0, float(v.max()))

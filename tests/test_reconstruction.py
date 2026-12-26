@@ -290,3 +290,35 @@ def test_axis_in_full_pixels_at_any_size(downsample):
 def test_settings_are_checked():
     with pytest.raises(ValueError, match="device"):
         FusionSettings(device="tpu")
+
+
+def _tube(shape=(60, 96, 96)):
+    """A filled capillary with a brighter wall, and a little noise."""
+    y, z = np.mgrid[:shape[1], :shape[2]] - (shape[1] - 1) / 2
+    r = np.hypot(y, z)
+    section = np.where(r < 34, 0.05, 0.0) + np.where(abs(r - 35) < 1.5, 0.15, 0.0)
+    noise = np.random.default_rng(0).normal(0, 0.004, shape)
+    return np.clip(section + noise, 0, 1).astype(np.float32)
+
+
+def test_display_limits_do_not_overexpose_beads():
+    """Few voxels, but the brightest ones: the tube must not set the white."""
+    from napari_lsft._reconstruction import display_limits
+
+    volume = _tube()
+    for k in range(12):
+        x, a = 5 + 4 * k, 2 * np.pi * k / 12
+        y, z = int(48 + 20 * np.cos(a)), int(48 + 20 * np.sin(a))
+        volume[x:x + 3, y:y + 3, z:z + 3] = 0.8
+    lo, hi = display_limits(volume)
+    assert 0 < lo < 0.15  # the wall stays visible
+    assert 0.7 < hi < 0.81
+
+
+def test_display_limits_ignore_single_hot_voxels():
+    from napari_lsft._reconstruction import display_limits
+
+    volume = _tube()
+    expected = display_limits(volume)
+    volume[10, 40, 40] = volume[30, 50, 60] = 1.0
+    np.testing.assert_allclose(display_limits(volume), expected, atol=0.02)
