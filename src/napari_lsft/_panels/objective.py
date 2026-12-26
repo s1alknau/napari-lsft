@@ -8,9 +8,10 @@ from typing import Callable, Optional
 
 import numpy as np
 from napari.utils.notifications import show_info
-from qtpy.QtCore import QSettings
+from qtpy.QtCore import QSettings, Qt
 from qtpy.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel,
+    QApplication, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
+    QInputDialog, QLabel,
 )
 
 from .._pixel_size import draw_lines, find_lines
@@ -67,7 +68,8 @@ class ObjectiveCard(QGroupBox):
         self.combo_reference.addItem("Even lines or grid (automatic)", "lines")
         self.combo_reference.addItem("Any known length (draw a line)", "length")
         self.combo_reference.setToolTip(
-            "Automatic: finds at least 5 evenly spaced lines, also tilted ones. "
+            "Automatic: finds evenly spaced lines, also tilted ones: at least 5 "
+            "that fill the image, or 10 in a part of it. "
             "Otherwise put the ends of a line on two points of known distance.")
         self.tools.form.addRow("Reference:", self.combo_reference)
         self.spin_um = QDoubleSpinBox()
@@ -240,11 +242,16 @@ class ObjectiveCard(QGroupBox):
                            binning=getattr(source, "binning", None), name=self.name)
         width = max(image.shape) / 400
         if self.combo_reference.currentData() == "lines":
-            lines = find_lines(image)
+            # A few seconds when the lines fill only a part of a large image.
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                lines = find_lines(image)
+            finally:
+                QApplication.restoreOverrideCursor()
             if lines is None:
                 self.lbl_result.setText(status_text(
                     "warn", "No evenly spaced lines found",
-                    "Check focus and light; at least 5 lines must be in the image. "
+                    "Check focus and light; at least 10 lines should be in the image. "
                     "Or choose 'Any known length' and draw a line."))
                 return
             drawn = draw_lines(lines, image.shape)

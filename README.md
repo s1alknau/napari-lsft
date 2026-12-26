@@ -108,12 +108,15 @@ The input should be a 3D array of shape `(n_angles, n_x, n_y)`:
 Measure it once per objective, in the control panel under **Objective**:
 
 1. Choose the objective in place (**Add...** if it is missing) and connect the camera.
-2. Bring a reference of known size into focus, e.g. a stage micrometer.
+2. Bring a reference of known size into focus, e.g. a stage micrometer. It does
+   not glow: light it from behind with light that passes the emission filter, or
+   take the filter out.
 3. Press **Measure pixel size**, enter the line spacing (stage micrometer: often
    10 µm) and press **Take image and measure**.
 4. Check that a blue line lies on every line of the reference, then **Save**.
 
-Without evenly spaced lines choose **Any known length** and put the ends of the
+The lines may fill the image, as a grid does, or only a part of it (then at
+least 10 of them). If they are not found or there are none, choose **Any known length** and put the ends of the
 blue line on two points of known distance.
 
 After changing the objective, choose it in the list: the plugin cannot see which

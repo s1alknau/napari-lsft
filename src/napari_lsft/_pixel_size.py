@@ -11,6 +11,9 @@ import numpy as np
 
 #: Fewer periods in the image than this are not counted as a pattern.
 MIN_PERIODS = 5
+#: In a part of the image it takes more: a few even blobs are soon found
+#: somewhere.
+MIN_PERIODS_PART = 10
 
 
 class Lines(NamedTuple):
@@ -45,9 +48,11 @@ def _without_background(image):
     return image - (out[:, lo] * (1 - part) + out[:, hi] * part).astype(image.dtype)
 
 
-def _fold(flat, along, frequency):
+def _fold(flat, along, frequency, mask=None):
     """How the brightness runs within one period, and which share of the
-    changes along the image repeats with it (0..1)."""
+    changes along the image (or its part ``mask``) repeats with it (0..1)."""
+    if mask is not None:
+        flat, along = flat[mask], along[mask]
     where = (along - np.floor(along.min())).astype(np.intp).ravel()
     count = np.bincount(where)
     line = np.bincount(where, flat.ravel()) / np.maximum(count, 1)
@@ -60,17 +65,42 @@ def _fold(flat, along, frequency):
     return profile, float((profile[bins] ** 2).sum() / max((line ** 2).sum(), 1e-30))
 
 
+def _steady(flat, f, mask) -> bool:
+    """Is there a line in every period of a part of the image, and always at
+    the same place in it? A single edge can look like a pattern otherwise."""
+    rows, cols = np.nonzero(mask)
+    phase = rows * f[0] + cols * f[1]
+    period = np.floor(phase).astype(np.intp)
+    period -= period.min()
+    count = np.bincount(period)
+    values, turn = flat[mask], 2 * np.pi * phase
+    waves = (np.bincount(period, values * np.cos(turn))
+             + 1j * np.bincount(period, values * np.sin(turn))) / np.maximum(count, 1)
+    waves = waves[count > 0.3 * count.max()]
+    if len(waves) < MIN_PERIODS_PART:
+        return False
+    # 1 if all are the same; real lines reach 0.98, chance about 0.8.
+    alike = abs(waves.sum()) / np.sqrt(len(waves) * (np.abs(waves) ** 2).sum())
+    return alike > 0.95
+
+
 def find_lines(image: np.ndarray) -> Optional[Lines]:
     """The clearest pattern of evenly spaced lines, or None if there is none.
 
     The lines may be tilted; of a grid, one of the two directions is found.
-    Longer strokes at every fifth or tenth line do not matter.
+    Longer strokes at every fifth or tenth line do not matter, and the lines
+    may fill a part of the image only, as those of a stage micrometer do.
     """
     image = np.asarray(image, dtype=np.float32)
     if image.ndim != 2 or min(image.shape) < 16:
         return None
     flat = _without_background(image)
-    h, w = image.shape
+    return _lines_everywhere(flat) or _lines_in_a_part(flat)
+
+
+def _lines_everywhere(flat) -> Optional[Lines]:
+    """Lines that fill most of the image."""
+    h, w = flat.shape
     shaped = (flat * np.hanning(h)[:, None] * np.hanning(w)).astype(np.float32)
     power = np.abs(np.fft.rfft2(shaped)) ** 2
     fy, fx = np.fft.fftfreq(h), np.fft.rfftfreq(w)
@@ -90,8 +120,95 @@ def find_lines(image: np.ndarray) -> Optional[Lines]:
     return None
 
 
-def _lines_at(flat, shaped, start) -> Optional[Lines]:
-    """The lines with about the frequency ``start``, if they are lines."""
+def _local_frequencies(flat, most: int = 6) -> list:
+    """The clearest frequencies of small tiles of the image, best first."""
+    from scipy.fft import rfft2
+    found = []
+    for size in (128, 256, 512, 1024):  # small ones for short, close strokes
+        if size > min(flat.shape):
+            break
+        window = np.outer(np.hanning(size), np.hanning(size)).astype(np.float32)
+        f = np.fft.fftfreq(size), np.fft.rfftfreq(size)
+        slow = np.hypot(f[0][:, None], f[1]) * size < MIN_PERIODS
+        starts = [np.linspace(0, n - size, int(np.ceil(2 * n / size)) - 1).astype(int)
+                  for n in flat.shape]
+        for top in starts[0]:
+            tiles = np.stack([flat[top:top + size, left:left + size] for left in starts[1]])
+            tiles = (tiles - tiles.mean((1, 2), keepdims=True)) * window
+            for power in np.abs(rfft2(tiles, workers=4)) ** 2:
+                power[slow] = 0
+                i, j = np.unravel_index(np.argmax(power), power.shape)
+                if power[i, j] > 60 * np.median(power[::3, ::3]):
+                    # Strong and clear at once: faint noise can be even too.
+                    found.append((power[i, j] ** 2 / size ** 4 / power.sum(),
+                                  f[0][i], f[1][j], size))
+    found.sort(reverse=True)
+    chosen = []
+    for _score, fy, fx, size in found:
+        if all(min(np.hypot(fy - a, fx - b), np.hypot(fy + a, fx + b)) > 2 / min(size, n)
+               for a, b, n in chosen):
+            chosen.append((fy, fx, size))
+        if len(chosen) == most:
+            break
+    return chosen
+
+
+def _smooth(image, sigma):
+    """About a Gaussian filter, but as fast for a large ``sigma``."""
+    from scipy.ndimage import uniform_filter
+    size = max(1, round(sigma * 6 ** 0.5))
+    return uniform_filter(uniform_filter(image, size, mode="constant"), size, mode="constant")
+
+
+def _lines_in_a_part(flat) -> Optional[Lines]:
+    """Lines that fill only a part of the image: find where they are, then
+    measure there."""
+    from scipy.ndimage import find_objects, gaussian_filter, label
+    h, w = flat.shape
+    for fy, fx, size in _local_frequencies(flat):
+        spacing = 1 / np.hypot(fy, fx)
+        # How strong the pattern is around every point, on a coarser image.
+        n = max(1, int(spacing / 2))
+        rows, cols = h // n, w // n
+        turned = (flat * np.exp(-2j * np.pi * fy * np.arange(h))[:, None].astype(np.complex64)
+                  * np.exp(-2j * np.pi * fx * np.arange(w)).astype(np.complex64))
+        turned = turned[:rows * n, :cols * n].reshape(rows, n, cols, n).mean((1, 3))
+        sigma = 1.2 * spacing / n
+        strength = np.abs(gaussian_filter(turned.real, sigma)
+                          + 1j * gaussian_filter(turned.imag, sigma))
+        parts, count = label(strength > 0.5 * np.percentile(strength, 99.5))
+        if not count:
+            continue
+        largest = np.argmax(np.bincount(parts.ravel())[1:]) + 1
+        box = find_objects(parts)[largest - 1]
+        mask = np.repeat(np.repeat(parts[box] == largest, n, 0), n, 1)
+        top, left = box[0].start * n, box[1].start * n
+        part = flat[top:top + mask.shape[0], left:left + mask.shape[1]]
+        if min(part.shape) < 8:
+            continue
+        # The brightness between the lines may still change slowly here.
+        inside = mask.astype(np.float32)
+        soft = _smooth(inside, spacing / 2)
+        part = (part - _smooth(part * inside, 2 * spacing)
+                / np.maximum(_smooth(inside, 2 * spacing), 1e-3)) * inside
+        shaped = (part * soft).astype(np.float32)
+        # A tile knows the frequency only roughly: the clearest one near it.
+        shape = [int(2 ** np.ceil(np.log2(2 * k))) for k in shaped.shape]
+        power = np.abs(np.fft.rfft2(shaped, shape))
+        ways = np.fft.fftfreq(shape[0])[:, None], np.fft.rfftfreq(shape[1])
+        near = np.minimum(np.hypot(ways[0] - fy, ways[1] - fx),
+                          np.hypot(ways[0] + fy, ways[1] + fx)) < 1.5 / size
+        i, j = np.unravel_index(np.argmax(power * near), power.shape)
+        lines = _lines_at(part, shaped, np.array([ways[0][i, 0], ways[1][j]]), mask)
+        if lines is not None:
+            shift = top * lines.direction[0] + left * lines.direction[1]
+            return lines._replace(offset=float((lines.offset + shift) % lines.spacing))
+    return None
+
+
+def _lines_at(flat, shaped, start, mask=None) -> Optional[Lines]:
+    """The lines with about the frequency ``start``, if they are lines;
+    with ``mask``, only this part of the image counts."""
     from scipy.optimize import minimize
     h, w = flat.shape
     scale = np.array([1 / h, 1 / w])
@@ -108,7 +225,7 @@ def _lines_at(flat, shaped, start) -> Optional[Lines]:
         frequency = float(np.hypot(*f))
         d = f / frequency
         along = np.arange(h)[:, None] * d[0] + np.arange(w) * d[1]
-        return _fold(flat, along, frequency)
+        return _fold(flat, along, frequency, mask)
 
     # A quick look before the exact search.
     if share(start)[1] < 0.15:
@@ -127,6 +244,8 @@ def _lines_at(flat, shaped, start) -> Optional[Lines]:
         f = -f
     profile, repeats = share(f)
     if repeats < 0.65:  # cells and beads stay below, lines are above
+        return None
+    if mask is not None and not _steady(flat, f, mask):
         return None
     # Where within a period the lines are, bright or dark.
     spread = profile - np.median(profile)
