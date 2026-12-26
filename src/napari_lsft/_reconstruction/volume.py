@@ -8,6 +8,7 @@ from scipy.ndimage import gaussian_filter, gaussian_filter1d
 from scipy.ndimage import shift as nd_shift
 
 from .axis import estimate_rotation_axis
+from .capillary import brightest_in_view
 from .common import angles_rad
 from .corrections import estimate_wobble, normalize_intensity
 from .direct import reconstruct_slice
@@ -283,6 +284,5 @@ def display_limits(volume):
     t = threshold_otsu(v)
     back, sample = v[v <= t], v[v > t]
     lo = min(float(back.mean() + 2 * back.std()), float(t))
-    views = [np.percentile(volume.max(axis=a), 99.5) for a in range(volume.ndim)]
-    hi = max(float(np.percentile(sample, 99.5)), float(np.median(views)))
+    hi = max(float(np.percentile(sample, 99.5)), brightest_in_view(volume))
     return (lo, hi) if hi > lo else (0.0, float(v.max()))

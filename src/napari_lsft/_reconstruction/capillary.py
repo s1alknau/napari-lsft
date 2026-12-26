@@ -162,13 +162,21 @@ def find_capillary(volume: np.ndarray) -> Optional[Capillary]:
     return Capillary(float(r[i]), shape.centre, shape.tilt)
 
 
+def brightest_in_view(volume: np.ndarray) -> float:
+    """The brightest 0.5 % of what the 3D view shows: the brightest voxel along
+    each line of sight. Beads count here; among all voxels they are too few."""
+    return float(np.median([np.percentile(volume.max(axis=a), 99.5)
+                            for a in range(volume.ndim)]))
+
+
 def cuts_the_sample(volume: np.ndarray, capillary: Capillary) -> bool:
     """Whether many bright parts would go too: then the circle is probably an edge
     of the sample, and the capillary itself cannot be seen."""
     seen = volume[::max(1, len(volume) // 60)]
-    bright = 0.5 * float(np.quantile(seen, 0.999))
-    lost = np.count_nonzero(remove_capillary(volume, capillary) > bright)
-    return lost < 0.8 * np.count_nonzero(volume > bright)
+    # The wall alone must not set what is bright, or it is taken for the sample.
+    bright = 0.5 * max(float(np.quantile(seen, 0.999)), brightest_in_view(volume))
+    left = np.count_nonzero(remove_capillary(volume, capillary) > bright)
+    return left < 0.8 * np.count_nonzero(volume > bright)
 
 
 def remove_capillary(volume: np.ndarray, capillary: Capillary) -> np.ndarray:

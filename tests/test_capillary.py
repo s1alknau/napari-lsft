@@ -66,3 +66,15 @@ def test_polyp_and_larva(y):
     r = np.hypot(at[:, None], at[None])
     assert left[:, r > wall].max() == 0
     assert np.array_equal(left[:, r < wall - 9], volume[:, r < wall - 9])
+
+
+def test_beads_in_a_bright_wall():
+    """Far fewer voxels than the wall, which must not pass for the sample."""
+    volume = tube(sample_at=1000.0)  # only the capillary
+    for k in range(8):
+        a = 2 * np.pi * k / 8
+        y, z = int(82 + 30 * np.cos(a)), int(75 + 30 * np.sin(a))
+        volume[4 * k + 2:4 * k + 7, y - 2:y + 3, z - 2:z + 3] = 0.9
+    found = find_capillary(volume)
+    assert RADIUS - 5 < found.radius < RADIUS + 1
+    assert not cuts_the_sample(volume, found)
