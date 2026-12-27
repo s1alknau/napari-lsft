@@ -23,6 +23,7 @@ from ._panels.recon_capillary import CapillaryCard
 from ._panels.recon_contrast import ContrastCard
 from ._panels.recon_data import VOLUME, DataCard
 from ._panels.recon_method import MethodCard
+from ._panels.recon_model import ModelCard
 from ._panels.recon_output import OutputSettings
 from ._panels.recon_save import SaveCard
 from ._panels.recon_show import ShowCard
@@ -97,6 +98,7 @@ class LSFTReconstructionWidget(QWidget):
         self.contrast = ContrastCard(napari_viewer)
         self.capillary = CapillaryCard(napari_viewer)
         self.show_card = ShowCard(napari_viewer)
+        self.model = ModelCard(napari_viewer)
         self.save = SaveCard(napari_viewer)
         self.progress = ProgressDisplay(self)
         self.btn_reconstruct = button("Reconstruct", self.start, "primary")
@@ -116,7 +118,7 @@ class LSFTReconstructionWidget(QWidget):
                      Collapsible("Rotation axis and corrections", self.axis),
                      self.method.details_card,
                      Collapsible("Output and filters", self.output), self.contrast,
-                     self.capillary, self.show_card, self.save):
+                     self.capillary, self.show_card, self.model, self.save):
             layout.addWidget(card)
         layout.addStretch()
         # Always in reach, wherever the panel is scrolled to.

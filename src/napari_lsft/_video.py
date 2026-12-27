@@ -10,22 +10,24 @@ SIZE = (1080, 1920)      # height, width: fills a slide
 GIF_SIZE = (540, 960)
 
 
-def turned(view, up, degrees):
-    """View and up direction of the camera after going around the volume's
-    first axis, the capillary."""
+def turned(view, up, degrees, axis=0):
+    """View and up direction of the camera after going around an axis of the
+    volume; 0 is the capillary."""
     from scipy.spatial.transform import Rotation
-    turn = Rotation.from_euler("x", degrees, degrees=True)
+    turn = Rotation.from_euler("xyz"[axis], degrees, degrees=True)
     return tuple(turn.apply(view)), tuple(turn.apply(up))
 
 
-def onto_axis(center, view, axis):
-    """The camera's centre moved onto the capillary, or it would swing about
-    instead of turning. ``axis``: a point of the capillary. Along the line of
-    sight first, which does not change the picture."""
-    center, view = np.asarray(center, float), np.asarray(view, float)
-    across = view[1:] @ view[1:]
-    along = (axis[1:] - center[1:]) @ view[1:] / across if across > 1e-6 else 0.0
-    return float(center[0] + along * view[0]), float(axis[1]), float(axis[2])
+def onto_axis(center, view, point, axis=0):
+    """The camera's centre moved onto the axis through ``point``, or it would
+    swing about instead of turning. Along the line of sight first, which does
+    not change the picture."""
+    center, view, point = (np.array(v, float) for v in (center, view, point))
+    rest = [i for i in range(3) if i != axis]
+    across = view[rest] @ view[rest]
+    along = (point - center)[rest] @ view[rest] / across if across > 1e-6 else 0.0
+    point[axis] = center[axis] + along * view[axis]
+    return tuple(map(float, point))
 
 
 class VideoWriter:

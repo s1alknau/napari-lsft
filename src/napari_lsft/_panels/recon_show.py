@@ -14,6 +14,9 @@ from .style import button, label
 
 BAR_FONT = 14
 UM = "um"
+#: Axis of the volume: name, what it is.
+AXES = (("X", "along the capillary"), ("Y", "across the capillary"),
+        ("Z", "across the capillary, in depth"))
 
 
 def _in_um(layer) -> bool:
@@ -59,8 +62,19 @@ class ShowCard(QGroupBox):
         self.spin_seconds.setToolTip("Time for one full turn. The video can be looped.")
         self.btn_video = button("Save video...", self.video)
         self.btn_video.setToolTip(
-            "One turn around the capillary, starting from the view as it is now: "
+            "Full turns around the ticked axes, starting from the view as it is now: "
             "with these layers, colours, contrast and scale bar.")
+        self.chk_axes = []
+        row = QHBoxLayout()
+        for name, what in AXES:
+            box = QCheckBox(name)
+            box.setToolTip(f"One full turn around {name}, {what}. With several axes "
+                           "ticked, one turn after the other.")
+            self.chk_axes.append(box)
+            row.addWidget(box)
+        self.chk_axes[0].setChecked(True)
+        row.addStretch(1)
+        form.addRow("Turn around:", row)
         row = QHBoxLayout()
         row.addWidget(self.spin_seconds, 1)
         row.addWidget(self.btn_video)
@@ -179,6 +193,10 @@ class ShowCard(QGroupBox):
         if volume is None:
             show_info("No reconstruction found. Run reconstruction first.")
             return
+        self._axes = [i for i, box in enumerate(self.chk_axes) if box.isChecked()]
+        if not self._axes:
+            show_info("Tick at least one axis to turn around.")
+            return
         path, _ = QFileDialog.getSaveFileName(
             self, "Save video", "", "MP4, for PowerPoint (*.mp4);;GIF (*.gif)")
         if not path:
@@ -202,12 +220,14 @@ class ShowCard(QGroupBox):
         middle = (low + high) / 2
         # napari's own middle is that of all layers, also of a longer raw stack.
         whole = np.max(high - low) * camera.zoom <= min(height, width)
-        camera.center = (tuple(map(float, middle)) if whole else
-                         onto_axis(camera.center, camera.view_direction, middle))
+        camera.center = (tuple(map(float, middle)) if whole or len(self._axes) > 1 else
+                         onto_axis(camera.center, camera.view_direction, middle,
+                                   self._axes[0]))
         camera.zoom *= grow
         bar.font_size *= grow
         self._n = 0
-        self._total = self.spin_seconds.value() * self._writer.fps
+        self._turn = self.spin_seconds.value() * self._writer.fps  # pictures
+        self._total = self._turn * len(self._axes)
         self.btn_video.setText("Cancel")
         self._next.start(0)
 
@@ -216,8 +236,9 @@ class ShowCard(QGroupBox):
         if self._writer is None:
             return
         try:
+            turn, n = divmod(self._n, self._turn)
             self.viewer.camera.set_view_direction(
-                *turned(*self._from, 360.0 * self._n / self._total))
+                *turned(*self._from, 360.0 * n / self._turn, self._axes[turn]))
             picture = self.viewer.screenshot(
                 canvas_only=True, flash=False, size=self._writer.size)
             if self._writer is None:  # cancelled meanwhile

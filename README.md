@@ -86,10 +86,18 @@ For talks, under **Scale bar and video**:
 - **Scale bar** shows one in the image. It needs the voxel size, which comes
   with volumes calculated here if the pixel size was known; type it for others.
   While it is on, napari's coordinates are micrometers.
-- **Save video...** films one full turn around the capillary, from the view as
-  it is. The MP4 (Full HD, H.264) can be dragged onto a PowerPoint slide; for
+- **Save video...** films a full turn around each ticked axis, one after the
+  other, from the view as it is. X is the capillary. The MP4 (Full HD, H.264) can be dragged onto a PowerPoint slide; for
   an endless turn choose *Loop until Stopped* under *Playback*. A GIF works
   too, with fewer pictures and colours.
+
+**Save 3D model...** writes the volume's surface as a GLB file. In PowerPoint
+choose *Insert > 3D Models > This Device* and turn it with the mouse. On a slide
+show, let it move with the *Turntable* animation or a *Morph* transition.
+
+- The model has a surface only, no inside. **Surface at** sets the brightness it
+  follows; **Show surface** shows it in napari first.
+- Press **Remove capillary** before, or the wall hides the sample.
 
 ### Pixel size of an objective
 

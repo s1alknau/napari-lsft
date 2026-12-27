@@ -75,6 +75,43 @@ def test_one_turn_around_the_capillary():
     assert np.allclose(v, (0.6, 0, 0.8)) and abs(np.dot(v, u)) < 1e-9
 
 
+def test_one_turn_around_the_other_axes():
+    view, up = (1.0, 0.0, 0.0), (0.0, -1.0, 0.0)
+    assert np.allclose(turned(view, up, 90, axis=1), ((0, 0, -1), up))
+    assert np.allclose(turned(view, up, 90, axis=2), ((0, 1, 0), (1, 0, 0)))
+    middle = np.array([50.0, 20.0, 20.0])
+    assert np.allclose(onto_axis((30, 25, 28), (0, 1, 0), middle, axis=1), (50, 25, 20))
+
+
+def test_several_axes_one_turn_each(card, viewer, messages, until, monkeypatch, tmp_path):
+    from napari_lsft._panels import recon_show
+    views = []
+
+    def screenshot(size=(300, 400), **_):
+        views.append(viewer.camera.view_direction)
+        return np.zeros((*size, 4), np.uint8)
+
+    object.__setattr__(viewer, "screenshot", screenshot)
+    monkeypatch.setattr(recon_show.QFileDialog, "getSaveFileName",
+                        lambda *_: (str(tmp_path / "turn.gif"), ""))
+    add_volume(viewer)
+    viewer.dims.ndisplay = 3
+    viewer.camera.angles = (10, 20, 30)
+    card.spin_seconds.setValue(2)
+    card.chk_axes[0].setChecked(False)
+    card.btn_video.click()
+    assert "at least one axis" in messages[-1] and not views
+    card.chk_axes[1].setChecked(True)
+    card.chk_axes[2].setChecked(True)
+    card.btn_video.click()
+    until(lambda: messages[-1].startswith("Saved"))
+    views = np.array(views[1:])  # the first one is for the size
+    assert len(views) == 60 and np.allclose(views[0], views[30], atol=1e-6)
+    # The part along the axis stays while turning around it.
+    assert np.ptp(views[:30, 1]) < 1e-6 < 0.1 < np.ptp(views[30:, 1])
+    assert np.ptp(views[30:, 2]) < 1e-6 < 0.1 < np.ptp(views[:30, 2])
+
+
 def test_the_camera_is_put_on_the_capillary():
     axis = np.array([50.0, 20.0, 20.0])
     # Further along the line of sight: the same picture.
