@@ -132,7 +132,6 @@ def test_scan_and_reconstruct_in_the_panels(viewer, messages, until, tmp_path):
         control.camera.connect_camera()
         for channel in (1, 2):
             control.lasers.rows[channel][2].setChecked(True)
-        control.scan.chk_auto_galvo.setChecked(False)
         control.scan.spin_nangles.setValue(20)
         control.scan.spin_settle.setValue(0)
         control.scan.edit_out.setText(str(tmp_path / "scan.h5"))

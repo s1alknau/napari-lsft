@@ -41,7 +41,7 @@ Open **Plugins → LSFT Control & Acquisition**. Follow the [power-up sequence](
 2. Switch on a laser line at low power.
 3. Set the sheet length and press **Light sheet ON**. Check the image.
 4. Set the number of angles. The default is 360 images over 360°.
-5. Press **Acquire**. The light sheet switches on and off by itself.
+5. Press **Start scan**. The light sheet switches on and off by itself.
 
 ### Several colours
 

@@ -44,7 +44,6 @@ def test_simulated_scan(control, viewer, messages, until):
     pick(control.camera.combo_source, "simulated")
     pick(control.camera.combo_scene, False)
     control.camera.connect_camera()
-    control.scan.chk_auto_galvo.setChecked(False)
     control.scan.start()
     assert "No laser line" in messages[-1]
     control.lasers.rows[1][2].setChecked(True)
@@ -64,6 +63,28 @@ def test_simulated_scan(control, viewer, messages, until):
     assert control.lasers.lines_on() == {} and control.source._laser == 0
     control.camera.disconnect_camera()
     assert control.source is None and control.controller is None
+
+
+def test_the_light_sheet_runs_during_a_scan(control, messages, until):
+    pick(control.camera.combo_source, "simulated")
+    pick(control.camera.combo_scene, False)
+    control.camera.connect_camera()
+    control.lasers.rows[1][2].setChecked(True)
+    control.scan.spin_nangles.setValue(3)
+    control.scan.spin_settle.setValue(0)
+    control.scan.chk_reconstruct.setChecked(False)
+    # A real camera without the galvo board: no light sheet, no scan.
+    control.camera.combo_source.blockSignals(True)
+    pick(control.camera.combo_source, "imswitch-http")
+    control.scan.start()
+    assert "no light sheet" in messages[-1] and not control.scan.busy
+    pick(control.camera.combo_source, "simulated")
+
+    control.galvo = galvo = FakeGalvo()
+    control.scan.start()
+    until(lambda: control.scan.btn_acquire.isEnabled())
+    assert [c[0] for c in galvo.calls] == ["set_sheet", "light_sheet_on", "light_sheet_off"]
+    assert "at rest" in control.sheet.lbl_state.text()
 
 
 def test_stage_in_the_test_scene(control, viewer, messages, until):
@@ -93,7 +114,6 @@ def test_stage_in_the_test_scene(control, viewer, messages, until):
     # Locked while a scan runs.
     control.scan.spin_nangles.setValue(6)
     control.scan.chk_reconstruct.setChecked(False)
-    control.scan.chk_auto_galvo.setChecked(False)
     control.scan.start()
     stage._jog("X", 1)
     assert not stage.busy
@@ -467,7 +487,6 @@ def test_the_scan_takes_its_pixel_size_along(control, recon, viewer, messages, u
     card = control.objective
     card._known[card.name]["SimulatedRig"] = {"um": 1.5, "shape": [48, 96], "date": "x"}
     control.lasers.rows[1][2].setChecked(True)
-    control.scan.chk_auto_galvo.setChecked(False)
     control.scan.chk_reconstruct.setChecked(False)
     control.scan.spin_nangles.setValue(4)
     control.scan.spin_settle.setValue(0)

@@ -126,9 +126,6 @@ class ScanCard(QGroupBox):
             "(top to bottom). Tick this if it lies across; the images are then "
             "turned while scanning.")
         form.addRow(self.chk_transpose)
-        self.chk_auto_galvo = QCheckBox("Light sheet on during the scan")
-        self.chk_auto_galvo.setChecked(True)
-        form.addRow(self.chk_auto_galvo)
 
         row_out = QHBoxLayout()
         self.edit_out = QLineEdit("")
@@ -166,10 +163,6 @@ class ScanCard(QGroupBox):
             show_info("The galvo firmware cannot trigger the camera yet. Flash "
                       "the current one, or set Trigger to Software.")
             return False
-        if not (self.chk_auto_galvo.isChecked() or self.panel.sheet.running):
-            show_info("Trigger is set to Galvo, but the light sheet is off. "
-                      "Tick 'Light sheet on during the scan' or switch it on.")
-            return False
         sheet = self.panel.sheet.settings()
         hz = round(min(sheet["hz"], sheet_max_hz(sheet["width"], sheet["rounding"])), 2)
         if hz <= 0:
@@ -202,13 +195,12 @@ class ScanCard(QGroupBox):
             show_info("No laser line is on - the stack would be dark. "
                       "Switch at least one on in Illumination.")
             return
-        if self.chk_auto_galvo.isChecked() and self.panel.galvo is None:
-            # Without a galvo board there is nothing to switch: falling back to
-            # the ESP32 would call /dac_act, which its firmware only
-            # acknowledges. Say so rather than record a stack in the dark.
-            show_info("'Light sheet on during the scan' is ticked but no galvo board is connected "
-                      "- the sheet will not be switched. Connect it, or untick "
-                      "the box and drive the sweep yourself.")
+        if (self.panel.galvo is None
+                and self.panel.camera.combo_source.currentData() != "simulated"):
+            # Simulated images have their light sheet; real ones need the board.
+            show_info("No galvo board is connected, so there is no light sheet. "
+                      "Connect it first.")
+            return
 
         if self.panel.galvo is not None:
             # The sweep the acquisition switches on is the one set here.
@@ -238,7 +230,7 @@ class ScanCard(QGroupBox):
             laser_lines=lines,
             one_by_one=colours,
             line_names=LINE_NAMES,
-            auto_galvo=self.chk_auto_galvo.isChecked(),
+            auto_galvo=self.panel.galvo is not None,
             sheet=self.panel.galvo,
             settle=self.spin_settle.value(),
             output=self.edit_out.text().strip() or None,
@@ -277,8 +269,8 @@ class ScanCard(QGroupBox):
 
     def _after_acquisition(self):
         self.panel.stage.set_locked(False)
-        # With auto light sheet the acquisition switched the sweep off again.
-        if self._acq_params.get("auto_galvo") and self.panel.galvo is not None:
+        # The scan has switched the light sheet off again.
+        if self._acq_params["auto_galvo"] and self.panel.galvo is not None:
             self.panel.sheet.show_state("rest")
         if self._acq_params.get("exposures") and self.panel.source is not None:
             self.panel.camera.restore_exposure()
