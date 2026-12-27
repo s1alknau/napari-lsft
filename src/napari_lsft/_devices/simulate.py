@@ -112,6 +112,7 @@ class SimulatedRig(FrameSource):
 
     #: The entry of the reconstruction panel's light sheets that fits its scans.
     light_sheet = "Simulation: small phantom"
+    exposes_on_request = True
 
     def __init__(self, n_x: int = 48, size: int = 96, noise: float = 0.01,
                  seed: int = 0, dtype=np.uint16, sheet_sigma: float = 1.0,
@@ -142,7 +143,7 @@ class SimulatedRig(FrameSource):
         ref = float(self._volume.max())
         self._ref = ref if ref > 0 else 1.0
         self._angle = 0.0
-        self._laser = 0
+        self._lines = {}  # laser channel: power
         self._sheet = False
         self._noise = float(noise)
         self._dtype = np.dtype(dtype)
@@ -239,7 +240,13 @@ class SimulatedRig(FrameSource):
         if self._haze > 0:
             from scipy.ndimage import gaussian_filter
             frame = frame + self._haze * gaussian_filter(frame, self._haze_sigma, mode="constant")
-        return self._digitise(frame)
+        # Illumination: no laser, no signal. Keeps the control path honest.
+        return self._digitise(frame * (self._laser / 255.0))
+
+    @property
+    def _laser(self) -> int:
+        """Power of all lines together."""
+        return sum(self._lines.values())
 
     @property
     def display_range(self):
@@ -248,9 +255,7 @@ class SimulatedRig(FrameSource):
         return (0.0, float(top))
 
     def _digitise(self, frame) -> np.ndarray:
-        """Laser power, camera offset, noise and the camera's number format."""
-        # Illumination: no laser, no signal. Keeps the control path honest.
-        frame = frame * (self._laser / 255.0)
+        """Camera offset, noise and the camera's number format."""
         if self._offset > 0:
             frame = frame + self._offset * self._ref
         if self._noise > 0:
@@ -265,7 +270,7 @@ class SimulatedRig(FrameSource):
         return frame.astype(self._dtype)
 
     def close(self) -> None:
-        self._laser = 0
+        self._lines.clear()
         self._sheet = False
 
     # ---- ESP32Controller stand-in ----
@@ -277,13 +282,13 @@ class SimulatedRig(FrameSource):
         return True
 
     def set_laser(self, value: int, channel: int = 1):
-        self._laser = int(value)
+        self._lines[channel] = int(value)
 
     def laser_on(self, value: int = 128, channel: int = 1):
-        self._laser = int(value)
+        self.set_laser(value, channel)
 
     def laser_off(self, channel: int = 1):
-        self._laser = 0
+        self.set_laser(0, channel)
 
     def light_sheet_on(self, frequency: float = 10, amplitude: float = 1,
                        offset: float = 0, channel: int = 1, value=None):

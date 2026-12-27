@@ -93,7 +93,7 @@ def _lazy_tiff_page_stack(path, n_pages, shape, dtype):
 
 def _about_scan(attrs) -> dict:
     """What a scan of this plugin has stored with its frames."""
-    out = {key: str(attrs[key]) for key in ("objective", "light_sheet") if key in attrs}
+    out = {key: str(attrs[key]) for key in ("objective", "light_sheet", "laser", "scan") if key in attrs}
     if "pixel_um" in attrs:
         out["pixel_um"] = float(attrs["pixel_um"])
     return out

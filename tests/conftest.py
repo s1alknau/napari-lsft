@@ -1,7 +1,11 @@
 """Shared by all tests: no window, no real settings, no real hardware."""
 
 import os
+import sys
 
+if os.path.isdir(os.path.join(sys.prefix, "conda-meta")):
+    # CuPy, which dask imports, stumbles without it if conda is not activated.
+    os.environ.setdefault("CONDA_PREFIX", sys.prefix)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
@@ -31,7 +35,6 @@ def app():
 @pytest.fixture
 def messages(monkeypatch):
     """What the plugin tells the user, instead of napari's pop-ups."""
-    import sys
     shown = []
     import napari_lsft._control_widget
     import napari_lsft._widget  # noqa: F401 - imported so it is patched too

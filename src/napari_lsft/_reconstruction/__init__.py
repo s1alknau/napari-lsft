@@ -21,7 +21,8 @@ Radon transform, since we measure direct optical sections, not projections).
 
 Files
 -----
-- ``volume``      the way from a raw stack to a volume: :func:`reconstruct_volume`
+- ``volume``      the way from a raw stack to a volume: :func:`reconstruct_volume`,
+  for a scan in several colours :func:`reconstruct_colours`
 - ``axis``        position and tilt of the rotation axis
 - ``corrections`` wobble and brightness of the raw frames
 - ``direct``      direct reconstruction, slice by slice
@@ -41,11 +42,11 @@ from .capillary import Capillary, cuts_the_sample, find_capillary, remove_capill
 from .corrections import estimate_wobble, normalize_intensity
 from .direct import reconstruct_slice
 from .settings import FusionSettings, Optics
-from .volume import display_limits, reconstruct_volume
+from .volume import display_limits, reconstruct_colours, reconstruct_volume
 
 __all__ = [
     "Capillary", "FusionSettings", "Optics", "cuts_the_sample", "display_limits",
     "estimate_rotation_axis", "estimate_wobble", "find_capillary", "gpu_name",
-    "normalize_intensity", "reconstruct_slice", "reconstruct_volume",
-    "remove_capillary",
+    "normalize_intensity", "reconstruct_colours", "reconstruct_slice",
+    "reconstruct_volume", "remove_capillary",
 ]

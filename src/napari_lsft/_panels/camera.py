@@ -220,6 +220,10 @@ class CameraCard(QGroupBox):
             spin.setValue(value)
             spin.blockSignals(False)
 
+    def restore_exposure(self):
+        """Back to the value shown here, after a scan with its own ones."""
+        self._settings_changed()
+
     def _show_connected(self, on: bool):
         self.btn_connect.setEnabled(not on)
         self.btn_disconnect.setEnabled(on)

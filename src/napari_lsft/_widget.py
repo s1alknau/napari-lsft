@@ -21,7 +21,7 @@ from ._panels.progress import ProgressDisplay
 from ._panels.recon_axis import AxisSettings
 from ._panels.recon_capillary import CapillaryCard
 from ._panels.recon_contrast import ContrastCard
-from ._panels.recon_data import VOLUME, DataCard
+from ._panels.recon_data import DataCard, add_volume
 from ._panels.recon_method import MethodCard
 from ._panels.recon_model import ModelCard
 from ._panels.recon_output import OutputSettings
@@ -30,29 +30,29 @@ from ._panels.recon_show import ShowCard
 from ._panels.style import (Collapsible, build_panel, button, finish_panel, label,
                             status_text)
 from ._panels.tooltips import slow_tooltips
-from ._reconstruction import display_limits, reconstruct_volume
+from ._reconstruction import reconstruct_colours
 
 
 class ReconstructionWorker(QThread):
     """Run reconstruction in a background thread."""
 
     progress = Signal(int, int, str)  # current, total, step
-    finished = Signal(np.ndarray)
+    finished = Signal(object)  # a list of volumes
     error = Signal(str)
 
-    def __init__(self, data, params):
+    def __init__(self, stacks, params):
         super().__init__()
-        self.data = data
+        self.stacks = stacks
         self.params = params
 
     def run(self):
         try:
-            volume = reconstruct_volume(
-                self.data,
+            volumes = reconstruct_colours(
+                self.stacks,
                 progress_callback=self._on_progress,
                 **self.params,
             )
-            self.finished.emit(volume)
+            self.finished.emit(volumes)
         except Exception as e:
             self.error.emit(f"{e}\n{traceback.format_exc()}")
 
@@ -89,7 +89,7 @@ class LSFTReconstructionWidget(QWidget):
         super().__init__()
         self.viewer = napari_viewer
         self._worker: Optional[ReconstructionWorker] = None
-        self._info: dict = {}
+        self._infos: list = []
 
         self.data = DataCard(napari_viewer)
         self.method = MethodCard()
@@ -163,36 +163,37 @@ class LSFTReconstructionWidget(QWidget):
         self._pixel_um = self.method.pixel_um
         self._voxel_um = self._pixel_um / self.output.spin_downsample.value()
         angle_start, angle_stop = self.data.angles()
-        self._info = {}
+        layers = self.data.chosen()
+        self._lasers = [layer.metadata.get("laser") for layer in layers]
+        stacks = [data] if len(layers) == 1 else [layer.data for layer in layers]
+        self._infos = [{} for _ in stacks]
         fusion = self.method.fusion()
         params = dict(angle_start=angle_start, angle_stop=angle_stop,
                       **self.axis.params(), **self.output.params(),
-                      fusion=fusion, info=self._info,
+                      fusion=fusion, infos=self._infos,
                       # A GPU crash must not block the GPU for all of napari.
                       own_process=fusion is not None and fusion.device != "cpu")
 
         self.progress.start()
         self.btn_reconstruct.setEnabled(False)
-        self._worker = ReconstructionWorker(data, params)
+        self._worker = ReconstructionWorker(stacks, params)
         self._worker.progress.connect(self.progress.update)
         self._worker.finished.connect(self._on_finished)
         self._worker.error.connect(self._on_error)
         self._worker.start()
 
-    def _on_finished(self, volume):
+    def _on_finished(self, volumes):
         took = self.progress.elapsed()
         self.progress.stop()
         self.btn_reconstruct.setEnabled(True)
-        layer = self.viewer.add_image(
-            volume, name=VOLUME, rendering="mip", metadata={"voxel_um": self._voxel_um},
-            colormap="magma", contrast_limits=display_limits(volume))
-        layer.contrast_limits_range = (0, 1)  # the slider's full travel
-        if self.viewer.dims.ndisplay != 3:
-            self.viewer.dims.ndisplay = 3
+        several = len(volumes) > 1
+        for volume, laser in zip(volumes, self._lasers):
+            add_volume(self.viewer, volume, self._voxel_um, laser if several else None)
+        colours = f" in {len(volumes)} colours" if several else ""
         show_info(
-            f"Reconstruction complete: {volume.shape} "
+            f"Reconstruction complete{colours}: {volume.shape} "
             f"(X={volume.shape[0]}, Y={volume.shape[1]}, Z={volume.shape[2]}); "
-            f"{_summary(self._info, self._pixel_um)}; took {took}")
+            f"{_summary(self._infos[0], self._pixel_um)}; took {took}")
 
     def _on_error(self, msg):
         self.progress.stop()

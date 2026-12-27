@@ -7,16 +7,39 @@ from napari.layers import Image
 from napari.utils.notifications import show_info
 from qtpy.QtCore import Signal
 from qtpy.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
     QLabel,
 )
 
+from .._reconstruction import display_limits
 from .style import button, label
 
 #: Layer names: what a scan delivers and what is calculated from it. napari
 #: appends a number to the second one of a name.
 RAW_STACK = "LSFT raw stack"
 VOLUME = "LSFT Reconstruction"
+
+
+#: Colours for scans with several laser lines; others keep "magma".
+COLORMAPS = {"405 nm": "blue", "488 nm": "green", "532 nm": "magenta", "632 nm": "yellow"}
+
+
+def in_colour(laser) -> dict:
+    """How a layer of one colour is shown, so that the others shine through."""
+    return ({"colormap": COLORMAPS[laser], "blending": "additive"}
+            if laser in COLORMAPS else {})
+
+
+def add_volume(viewer, volume, voxel_um, laser=None):
+    """Show a calculated volume, in 3D."""
+    layer = viewer.add_image(volume, **{
+        "name": f"{VOLUME} {laser}" if laser else VOLUME, "rendering": "mip",
+        "metadata": {"voxel_um": voxel_um}, "colormap": "magma",
+        "contrast_limits": display_limits(volume), **in_colour(laser)})
+    layer.contrast_limits_range = (0, 1)  # the slider's full travel
+    if viewer.dims.ndisplay != 3:
+        viewer.dims.ndisplay = 3
+    return layer
 
 
 class DataCard(QGroupBox):
@@ -32,6 +55,11 @@ class DataCard(QGroupBox):
         self._layer = None
         self.combo_layer = QComboBox()
         self.lbl_data = label("", "hint")
+        self.chk_colours = QCheckBox()
+        self.chk_colours.setChecked(True)
+        self.chk_colours.setToolTip(
+            "Reconstructs every colour of this scan, each into a layer of its own. "
+            "Axis and wobble are found once for all, so the colours fit together.")
         self.combo_layer.currentIndexChanged.connect(self._update_data_info)
         self._refresh_layers()
         self.viewer.layers.events.inserted.connect(self._layer_added)
@@ -41,6 +69,7 @@ class DataCard(QGroupBox):
         row.addWidget(button("Open...", self._open_file))
         form.addRow("Raw stack:", row)
         form.addRow(self.lbl_data)
+        form.addRow(self.chk_colours)
 
         self.spin_angle_start = QDoubleSpinBox()
         self.spin_angle_start.setRange(-360, 360)
@@ -66,6 +95,26 @@ class DataCard(QGroupBox):
         """The chosen layer."""
         name = self.combo_layer.currentText()
         return self.viewer.layers[name] if name and name in self.viewer.layers else None
+
+    def _same_scan(self) -> list:
+        """The chosen layer and the other colours of its scan."""
+        chosen = self.layer
+        scan = None if chosen is None else chosen.metadata.get("scan")
+        if scan is None:
+            return [] if chosen is None else [chosen]
+        names = [self.combo_layer.itemText(i) for i in range(self.combo_layer.count())]
+        # A stack that was scanned and also opened from its file counts once.
+        found = {chosen.metadata.get("laser"): chosen}
+        for name in names:
+            layer = self.viewer.layers[name] if name in self.viewer.layers else None
+            if layer is not None and layer.metadata.get("scan") == scan:
+                found.setdefault(layer.metadata.get("laser"), layer)
+        return sorted(found.values(), key=lambda la: str(la.metadata.get("laser")))
+
+    def chosen(self) -> list:
+        """The layers to reconstruct: one, or all colours of the scan."""
+        layers = self._same_scan()
+        return layers if self.chk_colours.isChecked() else [self.layer]
 
     @property
     def light_sheet(self) -> Optional[str]:
@@ -105,9 +154,13 @@ class DataCard(QGroupBox):
             shape = layer.data.shape
             self.lbl_data.setText(
                 f"{shape[0]} frames of {' x '.join(str(n) for n in shape[1:])} px"
+                + (f", {layer.metadata['laser']}" if layer.metadata.get("laser") else "")
                 + (", simulated" if self.light_sheet else ""))
         else:
             self.lbl_data.setText("Open a raw stack or acquire one in the control panel.")
+        colours = [str(la.metadata.get("laser")) for la in self._same_scan()]
+        self.chk_colours.setVisible(len(colours) > 1)
+        self.chk_colours.setText("All colours: " + ", ".join(colours))
         if layer is not self._layer:
             self._layer = layer
             self.stack_changed.emit()

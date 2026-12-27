@@ -15,12 +15,17 @@ Sequence (step-and-shoot, one sharp frame per rotation angle):
     laser off
     galvo off
 
+With ``one_by_one`` every laser line gets its own frame at every angle, before
+the capillary turns on: a stack per colour, recorded at practically the same
+time.
+
 Returns a ``(n_angles, height, width)`` stack ready for napari-lsft
 reconstruction.
 """
 
 from __future__ import annotations
 
+import os
 import time
 from typing import Callable, Optional
 
@@ -48,6 +53,9 @@ def acquire_stack(
     about: Optional[Callable[[tuple], dict]] = None,
     return_stack: bool = True,
     progress_callback: Optional[Callable[[int, int], None]] = None,
+    one_by_one: bool = False,
+    line_names: Optional[dict] = None,
+    exposures: Optional[dict] = None,
 ):
     """Record a rotational light-sheet stack.
 
@@ -96,7 +104,16 @@ def acquire_stack(
         If True (default), also return the full stack in memory. Set False for
         very large scans that are streamed to ``output`` instead.
     progress_callback : callable, optional
-        Called with ``(current, total)`` after each frame.
+        Called with ``(current, total)`` after each angle.
+    one_by_one : bool
+        Light the ``laser_lines`` one after the other, a frame each, in the
+        order given. The result is then a dictionary ``{LASERid: stack or
+        path}``; every colour goes into a file of its own.
+    line_names : dict, optional
+        ``{LASERid: name}`` such as ``"488 nm"``, for the files' names.
+    exposures : dict, optional
+        ``{LASERid: microseconds}`` with ``one_by_one``, for a camera that can
+        set its exposure (``source.set_exposure``).
 
     Returns
     -------
@@ -127,10 +144,17 @@ def acquire_stack(
         else:
             controller.rotate(step_deg, speed=rotate_speed, blocking=True)
 
-    writer = None
+    lines = dict(laser_lines) if laser_lines else {laser_channel: laser_value}
+    # One stack per key; None: all lines at once.
+    colours = list(lines) if one_by_one else [None]
+    names = {c: (line_names or {}).get(c, f"laser {c}") for c in lines}
+
+    writers = {}
     if output is not None:
         from ._writer import IncrementalStackWriter
-        writer = IncrementalStackWriter(output, n_frames=n_angles)
+        for c in colours:
+            path = output if c is None else _with_name(output, names[c])
+            writers[c] = IncrementalStackWriter(path, n_frames=n_angles)
 
     # Optional stage translation (off by default).
     if move_stage:
@@ -148,26 +172,50 @@ def acquire_stack(
         if settle > 0:
             time.sleep(settle)
 
-    lines = dict(laser_lines) if laser_lines else {laser_channel: laser_value}
-    for channel, value in lines.items():
-        controller.laser_on(value=value, channel=channel)
+    # A camera that only hands out its latest image may have exposed it with
+    # the line before: give it the settle time again.
+    after_switch = 0.005 if getattr(source, "exposes_on_request", False) else settle
 
-    frames = [] if return_stack else None
+    def grab(colour):
+        """A frame; for one colour, with only its line on."""
+        if colour is None:
+            return np.asarray(source.get_frame())
+        if exposures and colour in exposures:
+            source.set_exposure(exposures[colour])
+        controller.laser_on(value=lines[colour], channel=colour)
+        try:
+            if after_switch > 0:
+                time.sleep(after_switch)
+            return np.asarray(source.get_frame())
+        finally:
+            controller.laser_off(channel=colour)
+
+    frames = {c: [] for c in colours} if return_stack else None
     try:
+        for channel, value in lines.items():
+            if one_by_one:  # they may be on from adjusting
+                controller.laser_off(channel=channel)
+            else:
+                controller.laser_on(value=value, channel=channel)
         for i in range(n_angles):
             if i > 0:  # first frame at the start angle, then advance
                 advance(i)
             if settle > 0:
                 time.sleep(settle)
-            frame = np.asarray(source.get_frame())
-            if writer is not None and about is not None and i == 0:
-                writer.attrs.update(about(frame.shape))
-            if transpose:
-                frame = frame.T
-            if writer is not None:
-                writer.append(frame)
-            if frames is not None:
-                frames.append(frame)
+            for c in colours:
+                frame = grab(c)
+                writer = writers.get(c)
+                if writer is not None and i == 0:
+                    if about is not None:
+                        writer.attrs.update(about(frame.shape))
+                    if c is not None:
+                        writer.attrs["laser"] = names[c]
+                if transpose:
+                    frame = frame.T
+                if writer is not None:
+                    writer.append(frame)
+                if frames is not None:
+                    frames[c].append(frame)
             if progress_callback:
                 progress_callback(i + 1, n_angles)
     finally:
@@ -175,9 +223,18 @@ def acquire_stack(
             controller.laser_off(channel=channel)
         if auto_galvo:
             sheet.light_sheet_off()
-        if writer is not None:
+        for writer in writers.values():
             writer.close()
 
-    if frames is not None:
-        return np.stack(frames, axis=0)
-    return output
+    result = {}
+    for c in colours:
+        # One after the other, and the frames let go: half the memory.
+        result[c] = (np.stack(frames.pop(c), axis=0) if frames is not None
+                     else writers[c].path if c is not None and writers else output)
+    return result if one_by_one else result[None]
+
+
+def _with_name(path: str, name: str) -> str:
+    """``scan.h5`` -> ``scan_488nm.h5``."""
+    stem, ending = os.path.splitext(str(path))
+    return f"{stem}_{name.replace(' ', '')}{ending}"

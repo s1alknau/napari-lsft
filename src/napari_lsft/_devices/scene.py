@@ -10,6 +10,10 @@ A capillary stands upright at X = 0 with three samples in it. It turns with
 the rotation axis and shows light-sheet sections, so it can be scanned and
 reconstructed. The targets beside it are flat and do not turn. Crosses every
 500 um carry their coordinates, to compare with the position readout.
+
+The laser lines show different parts of what is in the capillary, for scans in
+several colours: 488 nm all of it, 532 and 632 nm the polyp's tentacles and one
+bright spot, the larva's inner layer and half of the beads, 405 nm the rest.
 """
 
 from __future__ import annotations
@@ -110,7 +114,12 @@ def _flat_targets(rng) -> dict:
     return {z: img / 255.0 for z, img in layers.items()}
 
 
-def _polyp(y, u, v):
+#: Laser channel -> what it makes glow: 1 = all, 2 = the "red" parts, 3 = the rest.
+ALL, RED, REST = 1, 2, 3
+GLOWS = {1: ALL, 2: RED, 3: RED, 4: REST}
+
+
+def _polyp(y, u, v, part=ALL):
     """A sea-anemone polyp, 0.7 mm long: a hollow body with folds inside and
     eight tentacles."""
     u, v = u - 30 * np.sin(y / 200.0), v - 20
@@ -123,6 +132,10 @@ def _polyp(y, u, v):
     out = np.maximum(out, np.exp(-(foot / 60) ** 2))
     reach = y - 110  # along the tentacles
     along = (reach > 0) * (reach < 230)
+    if part == REST:
+        return out
+    if part == RED:
+        out = np.zeros_like(out)
     for k in range(8):
         a, d = k * np.pi / 4 + 0.2, 75 + 0.45 * reach
         d2 = (u - d * np.cos(a)) ** 2 + (v - d * np.sin(a)) ** 2
@@ -131,14 +144,14 @@ def _polyp(y, u, v):
     return out + 0.6 * np.exp(-((y + 100) ** 2 + (u - 50) ** 2 + v ** 2) / 20 ** 2)
 
 
-def _larva(y, u, v):
+def _larva(y, u, v, part=ALL):
     """An egg-shaped larva with two cell layers, off the axis."""
     y = y - 1400
     u = u - 70
     s = np.sqrt((y / 230) ** 2 + (u / 120) ** 2 + (v / 120) ** 2)
     cells = 0.75 + 0.25 * np.sin(y / 7) * np.sin(np.arctan2(v, u) * 20)
-    return (np.exp(-((s - 0.92) / 0.08) ** 2) * cells
-            + 0.6 * np.exp(-((s - 0.62) / 0.08) ** 2))
+    return ((part != RED) * np.exp(-((s - 0.92) / 0.08) ** 2) * cells
+            + (part != REST) * 0.6 * np.exp(-((s - 0.62) / 0.08) ** 2))
 
 
 class SceneRig(SimulatedRig):
@@ -161,38 +174,50 @@ class SceneRig(SimulatedRig):
     def describe(self) -> str:
         return "test scene"
 
-    def section(self, y, x, z=0.0):
+    def section(self, y, x, z=0.0, part=ALL):
         """Brightness of the capillary (without beads) at the lab position
-        ``y`` along it, ``x`` across and ``z`` above the axis, in um."""
+        ``y`` along it, ``x`` across and ``z`` above the axis, in um.
+        ``part``: what glows, see ``GLOWS``."""
         t = np.radians(self._angle)
         u, v = np.cos(t) * x + np.sin(t) * z, -np.sin(t) * x + np.cos(t) * z
         r = np.hypot(u, v)
         out = 0.06 * np.clip((R_CAP - r) / PX_UM + 0.5, 0, 1)
         out = out + 0.12 * np.exp(-((r - R_CAP + 12) / 8) ** 2)
         if np.any(np.abs(y) < 450):
-            out = out + 0.8 * _polyp(y, u, v)
+            out = out + 0.8 * _polyp(y, u, v, part)
         if np.any(np.abs(y - 1400) < 300):
-            out = out + 0.8 * _larva(y, u, v)
+            out = out + 0.8 * _larva(y, u, v, part)
         return out
 
-    def _capillary(self, y, x):
+    def _capillary(self, y, x, part=ALL):
         """What the light sheet shows of it, for image axes ``y`` and ``x``."""
         yy, xx = y[:, None], x[None, :]
-        out = (0.5 * self.section(yy, xx) + 0.25 * self.section(yy, xx, SHEET_UM * 1.41)
-               + 0.25 * self.section(yy, xx, -SHEET_UM * 1.41))
+        out = (0.5 * self.section(yy, xx, 0.0, part)
+               + 0.25 * self.section(yy, xx, SHEET_UM * 1.41, part)
+               + 0.25 * self.section(yy, xx, -SHEET_UM * 1.41, part))
         t = np.radians(self._angle)
         by, u, v = self._beads
         bx, bz = np.cos(t) * u - np.sin(t) * v, np.sin(t) * u + np.cos(t) * v
         s2 = 2 * 8.0 ** 2
         peak = self._bead_peak * np.exp(-bz ** 2 / (s2 + 2 * SHEET_UM ** 2))
+        if part != ALL:
+            peak = peak * (np.arange(len(peak)) % 2 == part - RED)
         return out + (np.exp(-(yy - by) ** 2 / s2) * peak) @ np.exp(-(xx.T - bx) ** 2 / s2).T
 
     def get_frame(self) -> np.ndarray:
         at = ({"X": 0.0, "Y": 0.0, "Z": Z_CAP} if self.stage is None
               else self.stage.position())
-        return self._digitise(self.render(at["X"], at["Y"], at["Z"]))
+        power = {}
+        for channel, value in self._lines.items():
+            part = GLOWS.get(channel, ALL)
+            power[part] = power.get(part, 0) + value / 255.0
+        frame = np.zeros((FIELD_PX, FIELD_PX))
+        for part, value in power.items():
+            if value:
+                frame += value * self.render(at["X"], at["Y"], at["Z"], part=part)
+        return self._digitise(frame)
 
-    def render(self, x0, y0, z0=None, n=FIELD_PX) -> np.ndarray:
+    def render(self, x0, y0, z0=None, n=FIELD_PX, part=ALL) -> np.ndarray:
         """The ``n`` x ``n`` px image around (x0, y0) at focus height ``z0``;
         with None everything is sharp."""
         from scipy.ndimage import gaussian_filter, map_coordinates
@@ -210,7 +235,7 @@ class SceneRig(SimulatedRig):
             for z, img in self._flat.items():
                 parts[z] = map_coordinates(img, grid, order=1, mode="constant")
         if x[0] < R_CAP and x[-1] > -R_CAP:
-            parts[Z_CAP] = parts.get(Z_CAP, 0) + self._capillary(y, x)
+            parts[Z_CAP] = parts.get(Z_CAP, 0) + self._capillary(y, x, part)
 
         out = np.zeros((len(y), len(x)))
         for z, part in parts.items():

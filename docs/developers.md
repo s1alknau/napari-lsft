@@ -35,17 +35,19 @@ the panel and reaches the others through it, e.g. `panel.camera.stop_live()`.
 
 In the reconstruction panel each card turns its controls into settings
 (`axis.params()`, `method.fusion()`, `output.params()`), and the panel hands
-them to `reconstruct_volume`.
+them to `reconstruct_colours`, which calls `reconstruct_volume` for each colour.
 
 ## How to add ...
 
 - **a camera**: a `FrameSource` in `_devices/camera.py`, a line in
   `make_frame_source`, an entry in the source list of `_panels/camera.py`. Set
   `binning` if the camera knows it and `camera_id` if there can be several: the
-  measured pixel sizes are kept per camera.
+  measured pixel sizes are kept per camera. Set `exposes_on_request` if every
+  frame is exposed after it was asked for, or scans in several colours wait longer.
 - **a stage**: a `Stage` in `_devices/stage.py`, an entry in the drive list of
   `_panels/stage.py`.
-- **a laser line**: `LASER_LINES` in `_panels/lasers.py`.
+- **a laser line**: `LASER_LINES` in `_panels/lasers.py`, and its
+  colour in `COLORMAPS` (`_panels/recon_data.py`).
 - **a fusion setting**: a field in `_reconstruction/settings.py`, its effect in
   `fusion_core.py`, a control in `_panels/recon_method.py`.
 - **a light sheet** (other lenses): a line in `SHEETS` in

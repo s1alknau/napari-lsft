@@ -43,6 +43,24 @@ Open **Plugins → LSFT Control & Acquisition**. Follow the [power-up sequence](
 4. Set the number of angles. The default is 360 images over 360°.
 5. Press **Acquire**. The light sheet switches on and off by itself.
 
+### Several colours
+
+Switch on two or more laser lines and leave **One image per laser line** ticked.
+At every angle the lines light one after the other, with an image each. You get
+one stack per colour, and one file each (`scan_488nm.h5`, `scan_532nm.h5`).
+
+- The emission filter stays in place, so it has to be a multi-band one that
+  **blocks every laser line you use**. Check 532 nm: many quad-band filters are
+  made for 561 nm instead and let 532 nm through to the camera.
+- Dyes that glow in the same band and are excited by the same line cannot be told
+  apart, e.g. GFP and YFP. Record a sample with only one of them to see how much
+  of it shows up in the other colours.
+- A Daheng camera can have its own exposure per line, next to the laser power.
+- ImSwitch may hand out an image from before the switch: set the settle time
+  longer than the exposure.
+- The reconstruction panel takes **All colours** of a scan together. The axis is
+  found once for all of them, so the volumes fit on top of each other.
+
 Without hardware: choose *simulated* as camera source and connect only the camera.
 
 ## Reconstruct

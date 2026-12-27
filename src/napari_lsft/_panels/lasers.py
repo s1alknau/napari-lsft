@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from qtpy.QtWidgets import (
-    QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout,
+    QDoubleSpinBox, QGroupBox, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout,
 )
 
 from .style import button
@@ -18,6 +18,9 @@ LASER_LINES = (
     (532, 2, "#4ade80"),   # green
     (632, 3, "#f43f5e"),   # red
 )
+
+#: LASERid -> name, also of the files and layers of a scan in several colours.
+LINE_NAMES = {channel: f"{nm} nm" for nm, channel, _colour in LASER_LINES}
 
 #: Indicator colour while a line is off.
 _LED_OFF = "#3a3a3a"
@@ -46,6 +49,7 @@ class LasersCard(QGroupBox):
         outer = QVBoxLayout(self)
 
         self.rows = {}  # channel -> (lamp, spinbox, button)
+        self._exposure = {}  # channel -> spinbox, for a Daheng camera only
         for nm, channel, colour in LASER_LINES:
             row = QHBoxLayout()
 
@@ -67,6 +71,18 @@ class LasersCard(QGroupBox):
                 lambda v, c=channel: self._power_changed(c, v))
             row.addWidget(spin)
 
+            ms = QDoubleSpinBox()
+            ms.setRange(0.0, 1000.0)
+            ms.setDecimals(1)
+            ms.setSuffix(" ms")
+            ms.setSpecialValueText("as set")
+            ms.setKeyboardTracking(False)
+            ms.setToolTip(
+                "Exposure for this line in a scan with one image per laser line. "
+                "0: the camera's own setting.")
+            row.addWidget(ms)
+            self._exposure[channel] = ms
+
             # The button says what a click will *do*; the lamp says what the
             # line is doing. A button reading "ON" next to a dark lamp is
             # unambiguous -- one reading "OFF" next to a dark lamp is not.
@@ -82,6 +98,16 @@ class LasersCard(QGroupBox):
         # The control widget puts it in the footer: in reach at any scroll position.
         self.btn_all_off = button("Lasers OFF", self.all_off, "danger")
         self.btn_all_off.setToolTip("Switches all four laser lines off.")
+
+        def show_exposure(*_):
+            for ms in self._exposure.values():
+                ms.setVisible(panel.camera.combo_source.currentData() == "gxipy")
+        panel.camera.combo_source.currentIndexChanged.connect(show_exposure)
+        show_exposure()
+
+    def exposures(self) -> dict:
+        """{LASERid: milliseconds} for the lines that have their own."""
+        return {ch: ms.value() for ch, ms in self._exposure.items() if ms.value() > 0}
 
     def lines_on(self) -> dict:
         """{LASERid: power} for every line currently switched on."""

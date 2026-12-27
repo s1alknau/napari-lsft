@@ -38,6 +38,7 @@ def reconstruct_volume(
     fusion: Optional[FusionSettings] = None,
     info: Optional[dict] = None,
     own_process: bool = False,
+    wobble_shifts: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """
     Reconstruct 3D volume from rotational light-sheet data.
@@ -95,6 +96,9 @@ def reconstruct_volume(
     own_process : bool
         Run the fusion in a process of its own and once more if the GPU
         crashes; without, such a crash blocks the GPU for the whole program.
+    wobble_shifts : np.ndarray, optional
+        Sideways movement per frame in pixels, already known: from another
+        colour of the same scan (:func:`reconstruct_colours`).
 
     Returns
     -------
@@ -106,21 +110,10 @@ def reconstruct_volume(
     _check_shape(data)
     report = info if info is not None else {}
 
-    scale = 1.0  # of a pixel's coordinates, by the rounded size of the frames
-    if downsample < 1.0:
-        from skimage.transform import rescale
-        full_x, full_y = data.shape[1:]
-        data = np.stack([
-            rescale(frame, downsample, anti_aliasing=True, preserve_range=True)
-            for frame in data
-        ]).astype(np.float32)
-        scale = data.shape[2] / full_y
-        # Pixels are counted by their centres, which move when they grow.
-        center_offset = _offset_in_smaller_pixels(center_offset, scale)
-        # Pixels per row: the same, but for the rounding of the two sizes.
-        axis_tilt *= scale / (data.shape[1] / full_x)
-    else:
-        data = data.copy()
+    data, center_offset, axis_tilt, scale = _smaller_frames(
+        data, downsample, center_offset, axis_tilt)
+    if wobble_shifts is not None:
+        _shift_frames(data, np.asarray(wobble_shifts) * scale)
     n_angles, n_x, n_y = data.shape
     angles = angles_rad(n_angles, angle_start, angle_stop)
     steps = Progress(progress_callback,
@@ -182,6 +175,85 @@ def reconstruct_volume(
         volume = volume / top
     steps.done()
     return volume
+
+
+def reconstruct_colours(stacks, infos=None, progress_callback=None, **params) -> list:
+    """Volumes of the stacks of one scan, recorded with different lasers.
+
+    Axis and wobble are those of the capillary, so they are found once, in the
+    sum of all stacks, and used for every colour: the volumes fit together.
+    ``params`` as for :func:`reconstruct_volume`; ``infos``: a dictionary per
+    stack, filled the same way. For a single stack it is the same as that.
+    """
+    stacks = list(stacks)
+    infos = [{} for _ in stacks] if infos is None else infos
+    n = len(stacks)
+    if n > 1 and len({np.shape(s) for s in stacks}) > 1:
+        raise ValueError("The colours of a scan must have the same number and size of frames.")
+    shared = {}
+    if n > 1 and (params.get("auto_center", True) or params.get("correct_wobble")):
+        if progress_callback is not None:
+            Progress(progress_callback, {"axis": 1.0}).step("axis", "Axis and wobble, all colours")
+        shared = _find_in_all(stacks, params)
+        params = {**params, "auto_center": False, "correct_wobble": False,
+                  "center_offset": shared["axis_offset_px"],
+                  "axis_tilt": shared.pop("tilt_full"),
+                  "wobble_shifts": shared.get("wobble_shifts_px")}
+
+    volumes = []
+    for i, (stack, info) in enumerate(zip(stacks, infos)):
+        def show(value, total, text="", i=i):
+            progress_callback(i * total + value, n * total,
+                              f"Colour {i + 1} of {n}, {text}" if n > 1 else text)
+        volumes.append(reconstruct_volume(
+            stack, info=info, progress_callback=progress_callback and show, **params))
+        info.update(shared)
+    return volumes
+
+
+def _find_in_all(stacks, params) -> dict:
+    """Axis and wobble in the sum of the stacks, in full-resolution pixels."""
+    total = np.array(stacks[0], np.float32)
+    for stack in stacks[1:]:
+        total += np.asarray(stack)
+    _check_shape(total)
+    full = total.shape
+    total, offset, tilt, scale = _smaller_frames(
+        total, params.get("downsample", 1.0), params.get("center_offset", 0.0),
+        params.get("axis_tilt", 0.0), copy=False)
+    found = {}
+    _data, _offset, tilt = _correct_frames(
+        total, params.get("angle_start", 0.0), params.get("angle_stop", 180.0),
+        float(offset), float(tilt), params.get("auto_center", True),
+        params.get("correct_wobble", False), False, Progress(None, {}), found, scale)
+    # Undoes the rounding that _smaller_frames will apply again.
+    found["tilt_full"] = tilt * (total.shape[1] / full[1]) / scale
+    return found
+
+
+def _smaller_frames(data, downsample, offset, tilt, copy=True):
+    """``(data, axis offset, axis tilt, scale)`` for frames made smaller;
+    ``scale`` is that of a pixel's coordinates, by the rounded size."""
+    if downsample >= 1.0:
+        return (data.copy() if copy else data), offset, tilt, 1.0
+    from skimage.transform import rescale
+    full_x, full_y = data.shape[1:]
+    data = np.stack([
+        rescale(frame, downsample, anti_aliasing=True, preserve_range=True)
+        for frame in data
+    ]).astype(np.float32)
+    scale = data.shape[2] / full_y
+    # Pixels are counted by their centres, which move when they grow. Tilt is
+    # in pixels per row: the same, but for the rounding of the two sizes.
+    return (data, _offset_in_smaller_pixels(offset, scale),
+            tilt * scale / (data.shape[1] / full_x), scale)
+
+
+def _shift_frames(data, shifts) -> None:
+    """Move every frame back sideways, in place."""
+    for i, s in enumerate(shifts):
+        if abs(s) > 1e-3:
+            data[i] = nd_shift(data[i], (0.0, -s), order=1, mode="nearest")
 
 
 def _offset_in_smaller_pixels(offset: float, scale: float) -> float:
@@ -249,9 +321,7 @@ def _correct_frames(data, angle_start, angle_stop, offset, tilt, auto_center,
         wobble = estimate_wobble(data, angle_start, angle_stop, scale=scale)
         report["wobble"] = wobble["info"]
         if wobble["applied"]:
-            for i, s in enumerate(wobble["shifts"]):
-                if abs(s) > 1e-3:
-                    data[i] = nd_shift(data[i], (0.0, -s), order=1, mode="nearest")
+            _shift_frames(data, wobble["shifts"])
             report["wobble_shifts_px"] = wobble["shifts"] / scale
             if auto_center:  # once more, on the corrected frames
                 offset, tilt = find_axis(" (after wobble)")

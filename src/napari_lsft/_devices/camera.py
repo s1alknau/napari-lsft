@@ -35,6 +35,10 @@ class FrameSource(ABC):
     #: Pixels averaged in both directions; None = the source cannot tell.
     binning: Optional[int] = None
 
+    #: Every frame is exposed after :meth:`get_frame` was called. Otherwise it may
+    #: be older, e.g. from before a laser was switched.
+    exposes_on_request = False
+
     @property
     def camera_id(self) -> str:
         """Tells cameras apart: a measured pixel size holds for one of them."""
@@ -212,6 +216,8 @@ class GxipySource(FrameSource):
     binning : int
         1, 2 or 4: pixels averaged in both directions.
     """
+
+    exposes_on_request = True
 
     def __init__(self, sn: Optional[str] = None,
                  exposure_us: Optional[float] = None,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Optional
 
 import numpy as np
@@ -15,8 +16,9 @@ from qtpy.QtWidgets import (
 
 from .._acquire import acquire_stack
 from .._devices.galvo import sheet_max_hz, whole_sweeps
-from .._reconstruction import display_limits, reconstruct_volume
-from .recon_data import RAW_STACK, VOLUME
+from .._reconstruction import reconstruct_colours
+from .lasers import LINE_NAMES
+from .recon_data import RAW_STACK, add_volume, in_colour
 from .recon_method import voxel_um
 from .style import button
 
@@ -37,6 +39,14 @@ class _RotationMirror:
     def __getattr__(self, name):
         return getattr(self._real, name)
 
+    def laser_on(self, value=128, channel=1):
+        self._real.laser_on(value=value, channel=channel)
+        self._sim.laser_on(value=value, channel=channel)
+
+    def laser_off(self, channel=1):
+        self._real.laser_off(channel=channel)
+        self._sim.laser_off(channel=channel)
+
     def rotate(self, degrees, *args, **kwargs):
         out = self._real.rotate(degrees, *args, **kwargs)
         self._sim.rotate(degrees)
@@ -50,7 +60,7 @@ class _RotationMirror:
 
 class AcquisitionWorker(QThread):
     progress = Signal(int, int)
-    finished = Signal(object)  # np.ndarray stack (or path str)
+    finished = Signal(object)  # np.ndarray stack (or path str), or a dict of them
     error = Signal(str)
 
     def __init__(self, controller, source, params):
@@ -102,6 +112,14 @@ class ScanCard(QGroupBox):
         self.spin_settle.setSingleStep(0.01)
         self.spin_settle.setSuffix(" s")
         form.addRow("Settle time:", self.spin_settle)
+        self.chk_colours = QCheckBox("One image per laser line")
+        self.chk_colours.setChecked(True)
+        self.chk_colours.setToolTip(
+            "With several laser lines on: at every angle they light one after the "
+            "other, with an image each. The result is one stack per colour. "
+            "Unticked, all light at once and the colours are mixed in one image.\n"
+            "The emission filter must block every line that is used.")
+        form.addRow(self.chk_colours)
         self.chk_transpose = QCheckBox("Capillary lies left to right in the image")
         self.chk_transpose.setToolTip(
             "The reconstruction expects the capillary upright in the image "
@@ -164,6 +182,7 @@ class ScanCard(QGroupBox):
         except Exception as e:  # noqa: BLE001
             show_info(f"Galvo trigger could not be set up: {e}")
             return False
+        self._sweep_hz = hz
         self.panel.camera.spin_exposure.blockSignals(True)
         self.panel.camera.spin_exposure.setValue(exposure * 1000)
         self.panel.camera.spin_exposure.blockSignals(False)
@@ -201,14 +220,24 @@ class ScanCard(QGroupBox):
         sheet = getattr(self.panel.source, "light_sheet", None)
         pixel = self.panel.objective.for_scan()
 
+        # From the longest wavelength to the shortest: it bleaches the least.
+        lines = self.panel.lasers.lines_on()
+        lines = {c: lines[c] for c in sorted(lines, key=LINE_NAMES.get, reverse=True)}
+        colours = self.chk_colours.isChecked() and len(lines) > 1
+        what = {"laser": " + ".join(LINE_NAMES[c] for c in lines)}
+        if colours:  # so that its stacks are found again, also from files
+            what["scan"] = time.strftime("%Y-%m-%d %H:%M:%S")
+
         def about(shape):
-            return {**pixel(shape), **({"light_sheet": sheet} if sheet else {})}
+            return {**pixel(shape), **({"light_sheet": sheet} if sheet else {}), **what}
 
         params = dict(
             n_angles=self.spin_nangles.value(),
             angle_start=self.spin_astart.value(),
             angle_stop=self.spin_astop.value(),
-            laser_lines=self.panel.lasers.lines_on(),
+            laser_lines=lines,
+            one_by_one=colours,
+            line_names=LINE_NAMES,
             auto_galvo=self.chk_auto_galvo.isChecked(),
             sheet=self.panel.galvo,
             settle=self.spin_settle.value(),
@@ -221,6 +250,12 @@ class ScanCard(QGroupBox):
                                  and self.panel.camera.combo_trigger.currentData() == "galvo")
         if self._galvo_triggered and not self._use_galvo_trigger():
             return
+        if colours and hasattr(self.panel.source, "set_exposure"):
+            own = self.panel.lasers.exposures()
+            common = self.panel.camera.spin_exposure.value()
+            params["exposures"] = {
+                c: 1000 * (1000 * whole_sweeps(own.get(c, common) / 1000, self._sweep_hz)
+                           if self._galvo_triggered else own.get(c, common)) for c in lines}
         self._reconstruct_after = self.chk_reconstruct.isChecked()
         self._acq_params = dict(params, measured=self.panel.objective.is_measured)
 
@@ -245,6 +280,8 @@ class ScanCard(QGroupBox):
         # With auto light sheet the acquisition switched the sweep off again.
         if self._acq_params.get("auto_galvo") and self.panel.galvo is not None:
             self.panel.sheet.show_state("rest")
+        if self._acq_params.get("exposures") and self.panel.source is not None:
+            self.panel.camera.restore_exposure()
         if self._galvo_triggered and self.panel.source is not None:
             try:
                 self.panel.source.use_trigger(None)  # live view needs no sheet
@@ -256,52 +293,55 @@ class ScanCard(QGroupBox):
         self.btn_acquire.setEnabled(True)
         self._after_acquisition()
 
-        if not isinstance(result, np.ndarray):
-            show_info(f"Acquisition saved to {result}")
+        stacks = result if isinstance(result, dict) else {None: result}
+        first = next(iter(stacks.values()))
+        if not isinstance(first, np.ndarray):
+            show_info(f"Acquisition saved to {', '.join(map(str, stacks.values()))}")
             return
 
-        shape = result.shape[1:]
+        shape = first.shape[1:]
         about = self._acq_params["about"](
             shape[::-1] if self._acq_params["transpose"] else shape)
-        self.panel.viewer.add_image(result, name=RAW_STACK, metadata=about)
+        lasers = [None if c is None else LINE_NAMES[c] for c in stacks]
+        for laser, stack in zip(lasers, stacks.values()):
+            self.panel.viewer.add_image(
+                stack, name=f"{RAW_STACK} {laser}" if laser else RAW_STACK,
+                metadata={**about, "laser": laser} if laser else about, **in_colour(laser))
         if self._acq_params["measured"] and "pixel_um" not in about:
             show_info("The images have another size than when the pixel size was "
                       "measured (binning?): measure it again under Objective.")
 
         # The volume has the image's width twice: a full-size image makes tens
         # of gigabytes, which would take napari down with it.
-        need = 4.0 * result.shape[1] * result.shape[2] ** 2 + 8.0 * result.size
+        n = len(stacks)
+        need = 4.0 * n * first.shape[1] * first.shape[2] ** 2 + 8.0 * first.size
         free = psutil.virtual_memory().available
+        raw = f"raw {first.shape}" + (f" in {n} colours" if n > 1 else "")
         if self._reconstruct_after and need > 0.8 * free:
             show_info(
-                f"Raw stack {result.shape} acquired. Too large to reconstruct at "
+                f"Acquired {raw}. Too large to reconstruct at "
                 f"full size (about {need / 1e9:.0f} GB, {free / 1e9:.0f} GB free): use "
                 "'Downsample' in the reconstruction panel, or more binning.")
         elif self._reconstruct_after:
             show_info("Reconstructing 3D volume...")
-            info = {}
-            volume = reconstruct_volume(
-                result,
+            infos = [{} for _ in stacks]
+            volumes = reconstruct_colours(
+                stacks.values(), infos,
                 angle_start=self._acq_params["angle_start"],
                 angle_stop=self._acq_params["angle_stop"],
                 auto_center=True,
                 correct_wobble=True,
-                info=info,
             )
+            info = infos[0]
             show_info(f"Axis {info.get('axis_offset_px', 0):+.2f} px, tilt "
                       f"{info.get('axis_tilt_px_per_row', 0):+.4f} px/row; "
                       f"{info.get('wobble', '')}"
                       + (f" - {info['axis_warning']}" if info.get("axis_warning") else ""))
-            layer = self.panel.viewer.add_image(
-                volume, name=VOLUME, rendering="mip",
-                metadata={"voxel_um": voxel_um(about)},
-                colormap="magma", contrast_limits=display_limits(volume))
-            layer.contrast_limits_range = (0, 1)  # the slider's full travel
-            if self.panel.viewer.dims.ndisplay != 3:
-                self.panel.viewer.dims.ndisplay = 3
-            show_info(f"Done: raw {result.shape} -> volume {volume.shape}")
+            for laser, volume in zip(lasers, volumes):
+                add_volume(self.panel.viewer, volume, voxel_um(about), laser)
+            show_info(f"Done: {raw} -> volume {volumes[0].shape}")
         else:
-            show_info(f"Acquired raw stack {result.shape}")
+            show_info(f"Acquired {raw}")
 
     def _on_error(self, msg):
         self.progress_bar.setVisible(False)
