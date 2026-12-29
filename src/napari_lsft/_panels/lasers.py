@@ -109,6 +109,11 @@ class LasersCard(QGroupBox):
         """{LASERid: milliseconds} for the lines that have their own."""
         return {ch: ms.value() for ch, ms in self._exposure.items() if ms.value() > 0}
 
+    def show_exposures(self, exposures: dict):
+        """Show {LASERid: milliseconds}, e.g. after rounding to whole sweeps."""
+        for channel, ms in exposures.items():
+            self._exposure[channel].setValue(ms)
+
     def lines_on(self) -> dict:
         """{LASERid: power} for every line currently switched on."""
         return {ch: spin.value()

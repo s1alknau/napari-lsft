@@ -154,6 +154,40 @@ class ScanCard(QGroupBox):
         if path:
             self.edit_out.setText(path)
 
+    def _sheet_hz(self) -> float:
+        """Sweeps per second the light sheet really makes; 0 if it has no length."""
+        sheet = self.panel.sheet.settings()
+        return round(min(sheet["hz"], sheet_max_hz(sheet["width"], sheet["rounding"])), 2)
+
+    def _expose_whole_sweeps(self, lines) -> dict:
+        """Set the exposure to whole sweeps of the light sheet and say so if that
+        changes it. Returns {LASERid: milliseconds} for ``lines``.
+
+        How the images are triggered does not matter: over whole sweeps every row
+        collects the same light, wherever in the sweep it starts.
+        """
+        hz = self._sheet_hz() if self.panel.galvo is not None else 0
+        changed = []
+
+        def fit(ms, name):
+            if hz <= 0:  # simulated, or a beam that stands still
+                return ms
+            whole = 1000 * whole_sweeps(ms / 1000, hz)
+            if abs(whole - ms) > 0.051:  # more than the fields round
+                changed.append(f"{name}{ms:g} to {whole:.4g} ms")
+            return whole
+
+        common = fit(self.panel.camera.spin_exposure.value(), "")
+        self.panel.source.set_exposure(1000 * common)
+        self.panel.camera.show_exposure(common)
+        own = {c: fit(ms, f"{LINE_NAMES[c]} ")
+               for c, ms in self.panel.lasers.exposures().items() if c in lines}
+        self.panel.lasers.show_exposures(own)
+        if changed:
+            show_info(f"Exposure changed to whole sweeps of the light sheet "
+                      f"({hz:g} Hz): {', '.join(changed)}.")
+        return {c: own.get(c, common) for c in lines}
+
     def _use_galvo_trigger(self) -> bool:
         """Let the galvo board trigger the camera; False (and why) if not."""
         if self.panel.galvo is None:
@@ -163,22 +197,14 @@ class ScanCard(QGroupBox):
             show_info("The galvo firmware cannot trigger the camera yet. Flash "
                       "the current one, or set Trigger to Software.")
             return False
-        sheet = self.panel.sheet.settings()
-        hz = round(min(sheet["hz"], sheet_max_hz(sheet["width"], sheet["rounding"])), 2)
-        if hz <= 0:
+        if self._sheet_hz() <= 0:
             show_info("Trigger is set to Galvo, but the light sheet has no length.")
             return False
         try:
-            exposure = whole_sweeps(self.panel.camera.spin_exposure.value() / 1000, hz)
-            self.panel.source.set_exposure(exposure * 1e6)
             self.panel.source.use_trigger(self.panel.galvo.trigger_frame)
         except Exception as e:  # noqa: BLE001
             show_info(f"Galvo trigger could not be set up: {e}")
             return False
-        self._sweep_hz = hz
-        self.panel.camera.spin_exposure.blockSignals(True)
-        self.panel.camera.spin_exposure.setValue(exposure * 1000)
-        self.panel.camera.spin_exposure.blockSignals(False)
         return True
 
     def start(self):
@@ -242,12 +268,15 @@ class ScanCard(QGroupBox):
                                  and self.panel.camera.combo_trigger.currentData() == "galvo")
         if self._galvo_triggered and not self._use_galvo_trigger():
             return
-        if colours and hasattr(self.panel.source, "set_exposure"):
-            own = self.panel.lasers.exposures()
-            common = self.panel.camera.spin_exposure.value()
-            params["exposures"] = {
-                c: 1000 * (1000 * whole_sweeps(own.get(c, common) / 1000, self._sweep_hz)
-                           if self._galvo_triggered else own.get(c, common)) for c in lines}
+        if hasattr(self.panel.source, "set_exposure"):
+            try:
+                exposures = self._expose_whole_sweeps(lines if colours else {})
+            except Exception as e:  # noqa: BLE001 - e.g. cable pulled
+                show_info(f"Exposure could not be set: {e}")
+                self._release_trigger()
+                return
+            if colours:
+                params["exposures"] = {c: 1000 * ms for c, ms in exposures.items()}
         self._reconstruct_after = self.chk_reconstruct.isChecked()
         self._acq_params = dict(params, measured=self.panel.objective.is_measured)
 
@@ -274,6 +303,9 @@ class ScanCard(QGroupBox):
             self.panel.sheet.show_state("rest")
         if self._acq_params.get("exposures") and self.panel.source is not None:
             self.panel.camera.restore_exposure()
+        self._release_trigger()
+
+    def _release_trigger(self):
         if self._galvo_triggered and self.panel.source is not None:
             try:
                 self.panel.source.use_trigger(None)  # live view needs no sheet

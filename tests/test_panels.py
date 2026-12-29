@@ -87,6 +87,58 @@ def test_the_light_sheet_runs_during_a_scan(control, messages, until):
     assert "at rest" in control.sheet.lbl_state.text()
 
 
+@pytest.mark.parametrize("trigger", ["software", "galvo"])
+def test_the_exposure_covers_whole_sweeps(control, messages, until, trigger):
+    pick(control.camera.combo_source, "simulated")
+    pick(control.camera.combo_scene, False)
+    control.camera.connect_camera()
+    for channel in (1, 2):
+        control.lasers.rows[channel][2].setChecked(True)
+    control.scan.spin_nangles.setValue(2)
+    control.scan.spin_settle.setValue(0)
+    control.scan.chk_reconstruct.setChecked(False)
+    control.galvo = FakeGalvo()
+
+    # The simulated camera, with the settings a Daheng has.
+    used, triggers = [], []
+    control.source.set_exposure = lambda us: used.append(us) or us
+    control.source.set_gain = lambda db: db
+    control.source.use_trigger = triggers.append
+    control.camera.combo_source.blockSignals(True)
+    control.camera.combo_source.setCurrentIndex(control.camera.combo_source.findData("gxipy"))
+    pick(control.camera.combo_trigger, trigger)
+
+    control.sheet.spin_length.setValue(5)  # too long for the 200 Hz asked for
+    hz = control.scan._sheet_hz()
+    assert 100 < hz < 200
+    control.camera.spin_exposure.setValue(50)
+    control.lasers._exposure[2].setValue(20)
+    used.clear()
+    control.scan.start()
+    until(lambda: control.scan.btn_acquire.isEnabled())
+    sweeps = [us * 1e-6 * hz for us in used[:-1]]  # the last one restores the field
+    assert len(sweeps) == 5 and np.allclose(sweeps, np.round(sweeps), atol=1e-6)
+    assert {round(n) for n in sweeps} == {round(0.05 * hz), round(0.02 * hz)}
+    assert control.camera.spin_exposure.value() == round(1000 * round(0.05 * hz) / hz, 2)
+    assert control.lasers._exposure[2].value() == round(1000 * round(0.02 * hz) / hz, 1)
+    assert len(triggers) == (2 if trigger == "galvo" else 0)
+    said = [m for m in messages if "whole sweeps" in m]
+    assert len(said) == 1 and "532 nm 20 to" in said[0]
+
+    # Once it fits, nothing changes any more.
+    control.scan.start()
+    until(lambda: control.scan.btn_acquire.isEnabled())
+    assert len([m for m in messages if "whole sweeps" in m]) == 1
+
+    # A beam that stands still has no sweeps.
+    control.sheet.spin_length.setValue(0)
+    pick(control.camera.combo_trigger, "software")
+    control.camera.spin_exposure.setValue(51)
+    control.scan.start()
+    until(lambda: control.scan.btn_acquire.isEnabled())
+    assert control.camera.spin_exposure.value() == 51
+
+
 def test_stage_in_the_test_scene(control, viewer, messages, until):
     stage = control.stage
     pick(control.camera.combo_source, "simulated")

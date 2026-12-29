@@ -122,9 +122,9 @@ class CameraCard(QGroupBox):
         self.spin_exposure.setSuffix(" ms")
         self.spin_exposure.setKeyboardTracking(False)
         self.spin_exposure.setToolTip(
-            "Exposure of one image. Use a whole number of sweeps of the light "
-            "sheet (at 200 Hz: multiples of 5 ms), otherwise a rolling-shutter "
-            "camera shows bright and dark stripes.")
+            "Exposure of one image. A scan changes it to the nearest whole number "
+            "of sweeps of the light sheet (at 200 Hz: multiples of 5 ms), "
+            "otherwise a rolling-shutter camera shows bright and dark stripes.")
         self.spin_exposure.valueChanged.connect(self._settings_changed)
         lbl_exposure = QLabel("Exposure:")
         form.addRow(lbl_exposure, self.spin_exposure)
@@ -146,7 +146,7 @@ class CameraCard(QGroupBox):
         self.combo_trigger.setToolTip(
             "What starts each image of a scan. Galvo: the galvo board sends a "
             "pulse at the start of a sweep, so every image gets the same "
-            "light; the exposure is set to whole sweeps. Needs a cable from "
+            "light. Needs a cable from "
             "the board's Frame socket to camera pin 5 (Line2) and pin 2 "
             "(GND). The live view always uses Software.")
         lbl_trigger = QLabel("Trigger:")
@@ -219,6 +219,12 @@ class CameraCard(QGroupBox):
             spin.blockSignals(True)  # what the camera really took
             spin.setValue(value)
             spin.blockSignals(False)
+
+    def show_exposure(self, ms: float):
+        """Show an exposure the camera already has."""
+        self.spin_exposure.blockSignals(True)
+        self.spin_exposure.setValue(ms)
+        self.spin_exposure.blockSignals(False)
 
     def restore_exposure(self):
         """Back to the value shown here, after a scan with its own ones."""
