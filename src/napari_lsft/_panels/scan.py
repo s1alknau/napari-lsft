@@ -246,6 +246,11 @@ class ScanCard(QGroupBox):
         if colours:  # so that its stacks are found again, also from files
             what["scan"] = time.strftime("%Y-%m-%d %H:%M:%S")
 
+        # The step, not the end: right also for a file with fewer frames.
+        first = self.spin_astart.value()
+        what.update(angle_start=first, angle_step=(
+            self.spin_astop.value() - first) / self.spin_nangles.value())
+
         def about(shape):
             return {**pixel(shape), **({"light_sheet": sheet} if sheet else {}), **what}
 

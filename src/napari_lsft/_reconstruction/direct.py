@@ -32,10 +32,10 @@ def reconstruct_slice(
         The stage turns the other way than positive angles assume; without
         this the cross-section comes out mirrored.
 
-    A full turn sees every point twice, at (theta, r) and (theta + 180, -r);
-    both are averaged. A half turn sees it once; the far side of each frame
-    supplies the other half of the plane. The angle axis is closed across the
-    seam (360 back to 0, or 180 onto the mirrored first frame) so no gap
+    Every half turn sees each point once, at (theta, r), (theta + 180, -r),
+    (theta + 360, r) and so on. All views there are get averaged, however far
+    the scan went; what no frame saw stays 0. The angle axis is closed across
+    the seam (360 back to 0, or 180 onto the mirrored first frame) so no gap
     opens there.
     """
     n_angles, n_y = sinogram.shape
@@ -56,37 +56,39 @@ def reconstruct_slice(
     theta_grid = np.arctan2(z_sign * zs_grid, ys_grid) % (2 * np.pi)
 
     step = (angles[-1] - angles[0]) / (n_angles - 1) if n_angles > 1 else np.pi
-    span = step * n_angles
-    two_pi = 2 * np.pi
+    span = abs(step) * n_angles
+    seen = np.arange(n_angles) * abs(step)  # how far the scan was at each frame
+    turn = 1.0 if step >= 0 else -1.0
 
-    def lookup(sino, theta, r):
-        idx = ((theta - angles[0]) % two_pi) / step
-        pts = np.array([idx.ravel(), (r + mid_y).ravel()])
-        return map_coordinates(sino, pts, order=interpolation_order,
-                               mode="constant", cval=0.0).reshape(theta.shape)
-
-    if span > 1.5 * np.pi:
-        # Full turn: close the angle axis (row n == row 0) and average the two
-        # views of every point.
-        sino = sinogram
-        if abs(span - two_pi) < 0.5 * step:
-            sino = np.vstack([sinogram, sinogram[:1]])
-        recon = 0.5 * (lookup(sino, theta_grid, r_grid)
-                       + lookup(sino, theta_grid + np.pi, -r_grid))
-    else:
-        # Half turn: theta beyond 180 is the same line seen from the other
-        # side. The row at exactly 180 is the first frame mirrored about the
-        # axis; append it so the seam interpolates instead of dropping to 0.
-        sino = sinogram
-        if abs(span - np.pi) < 0.5 * step:
+    # After whole half turns comes the first frame again, mirrored about the
+    # axis if their number is odd.
+    halves = round(span / np.pi)
+    sino, end = sinogram, halves * np.pi
+    if halves and abs(span - end) < abs(step) and end - seen[-1] > 1e-6 * abs(step):
+        again = sinogram[0]
+        if halves % 2:
             y = np.arange(n_y)
-            mirrored = np.interp(2 * mid_y - y, y, sinogram[0], left=0, right=0)
-            sino = np.vstack([sinogram, mirrored[None, :]])
-        rel = (theta_grid - angles[0]) % two_pi
-        upper = rel >= np.pi
-        theta_l = np.where(upper, theta_grid - np.pi, theta_grid)
-        r_l = np.where(upper, -r_grid, r_grid)
-        recon = lookup(sino, theta_l, r_l)
+            again = np.interp(2 * mid_y - y, y, again, left=0, right=0)
+        sino = np.vstack([sinogram, again[None, :]])
+        seen = np.append(seen, end)
+
+    total, views = np.zeros((2, output_size, output_size))
+    rows = np.arange(len(seen))
+    # First seen within the first half turn, on this side of the axis or the other.
+    since = (turn * (theta_grid - angles[0])) % (2 * np.pi)
+    side = np.where(since >= np.pi, -1.0, 1.0)
+    since = since % np.pi
+    for _ in range(int(np.ceil(seen[-1] / np.pi)) + 1):
+        there = since <= seen[-1] + 1e-9
+        if not there.any():
+            break
+        at = np.array([np.interp(since[there], seen, rows),
+                       (side * r_grid)[there] + mid_y])
+        total[there] += map_coordinates(sino, at, order=interpolation_order,
+                                        mode="constant", cval=0.0)
+        views += there
+        since, side = since + np.pi, -side
+    recon = total / np.maximum(views, 1)
 
     recon[r_grid > r_max] = 0.0
     return recon

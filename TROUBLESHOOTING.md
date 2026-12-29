@@ -97,7 +97,7 @@ Find the symptom, try the fixes from top to bottom, and **change one thing at a 
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | Rings, double edges or blurred volume | Rotation axis wrong | **Auto-detect axis position and tilt**. It works best with a 360° scan |
-| Sheared, or does not close | Angle range or steps per turn wrong | Enter the angles of the scan, calibrate the rotation |
+| Sheared, or does not close | Angle range or steps per turn wrong | Under **Recorded** enter the angles of the scan, all turns together; calibrate the rotation |
 | Mirrored volume | Direction of rotation reversed | **Reverse rotation direction** |
 | Volume swapped or squeezed | Image axes swapped | The stack must be `(angles, X along the capillary, Y)` |
 | Very slow, or memory full | Volume too large | **Downsample** 0.5 or less, or binning in the camera |

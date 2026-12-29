@@ -122,7 +122,8 @@ def _compare_directly(first, other, angle_start, angle_stop, n_places=8, n_angle
     angles, in several places along the capillary.
     """
     n, n_x, n_y = first.shape
-    if n_x < 32 or abs(angle_stop - angle_start) < 179:
+    span = abs(angle_stop - angle_start)
+    if n_x < 32 or span < 180 - max(1, span / n):
         return None  # nothing averages out
     # Evenly spread over the turn, so that what swings averages out.
     use = np.unique(np.linspace(0, n, min(n, n_angles), endpoint=False).astype(int))

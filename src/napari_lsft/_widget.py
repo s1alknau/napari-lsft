@@ -205,7 +205,8 @@ class LSFTReconstructionWidget(QWidget):
         angle_start, angle_stop = self.data.angles()
         layers = self.data.chosen()
         self._lasers = [layer.metadata.get("laser") for layer in layers]
-        stacks = [data] if len(layers) == 1 else [layer.data for layer in layers]
+        stacks = ([data] if len(layers) == 1 else
+                  [layer.data[self.data.frames] for layer in layers])
         self._infos = [{} for _ in stacks]
         fusion = self.method.fusion()
         params = dict(angle_start=angle_start, angle_stop=angle_stop,

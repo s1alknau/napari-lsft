@@ -75,7 +75,7 @@ Without hardware: choose *simulated* as camera source and connect only the camer
 Open **Plugins → LSFT Reconstruction**.
 
 1. Load a TIFF, HDF5 or Zarr stack, or choose a layer. A new scan is chosen by itself.
-2. Enter the angles of the scan.
+2. Check the angles, see [below](#angles).
 3. Keep **Auto-detect axis position and tilt** on.
 4. Press **Reconstruct**.
 5. Change to the tab **View and export** to look at the volume and save it.
@@ -94,7 +94,18 @@ The stack must have the axes `(angles, X along the capillary, Y across it)`.
 | Light sheet | For the fusion: thickness and shape of the sheet in µm. The adapter's values are calculated, not measured |
 | Fusion runs on | GPU (needs CuPy and CUDA) or CPU |
 
-A 360° scan is better than 180°: every plane is seen twice, so axis, tilt and wobble can be found reliably.
+### Angles
+
+- **Recorded** is the range that all frames of the stack cover together. Scans of
+  this plugin bring it along (also in HDF5 and Zarr files). For other files enter
+  what was set in the scan: a wrong range puts every frame at a wrong angle.
+- **Use** picks the frames for the reconstruction. Those outside are left out.
+  The panel shows how many frames that are.
+- Over several turns the angles count on: in a scan from 0 to 720°, 0 to 360 is the
+  first turn and 360 to 720 the second. If both are used, views of the same angle are
+  averaged: less noise, but blurred if the sample moved in between.
+
+A 360° scan is better than 180°: every plane is seen twice, so axis, tilt and wobble can be found reliably. Below 180° part of the volume stays empty.
 
 ### View and export
 
