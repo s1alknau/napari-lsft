@@ -254,6 +254,33 @@ def test_reconstruction_panel(recon, viewer, messages, until, tmp_path, monkeypa
         assert np.allclose(f["reconstruction"], vol)
 
 
+def test_calculation_and_export_are_apart(recon, viewer, messages, until):
+    from test_reconstruction import scan
+    calculate, export = (recon.tabs.widget(i) for i in (0, 1))
+    for card in (recon.data, recon.method, recon.colours, recon.axis, recon.output):
+        assert calculate.isAncestorOf(card)
+    for card in (recon.contrast, recon.capillary, recon.save, recon.show_card, recon.model):
+        assert export.isAncestorOf(card)
+
+    def footer():  # what is seen of the button, the progress and the whole footer
+        return [not w.isHidden() for w in (recon._start, recon.progress.bar, recon._footer)]
+    viewer.add_image(scan(), name="raw")
+    assert footer() == [True, False, True] and "No volume" in recon.lbl_volume.text()
+    recon.start()
+    recon.tabs.setCurrentIndex(1)
+    assert footer() == [False, True, True]  # it goes on, and one sees it
+    until(lambda: recon.btn_reconstruct.isEnabled())
+    assert footer() == [False, False, False] and recon.tabs.currentIndex() == 1
+    until(lambda: "LSFT Reconstruction" in recon.lbl_volume.text())
+    first = viewer.layers["LSFT Reconstruction"]
+    viewer.add_image(first.data, name="LSFT Reconstruction 532 nm")
+    assert "532 nm" in recon.lbl_volume.text()
+    viewer.layers.selection.active = first
+    assert "532 nm" not in recon.lbl_volume.text()
+    recon.tabs.setCurrentIndex(0)
+    assert footer() == [True, False, True]
+
+
 def test_the_volume_is_saved_not_the_raw_stack(recon, viewer, messages, tmp_path,
                                                monkeypatch):
     import tifffile

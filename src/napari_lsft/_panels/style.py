@@ -17,6 +17,7 @@ from qtpy.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -68,6 +69,17 @@ QFrame[role="card"] {
     background-color: rgba(128, 128, 128, 22);
     border: 1px solid rgba(128, 128, 128, 55);
     border-radius: 8px;
+}
+QTabWidget::pane { border: none; }
+QTabBar { background: transparent; qproperty-drawBase: 0; }
+QTabBar::tab {
+    background: transparent; border: none; margin: 0px;
+    border-bottom: 3px solid rgba(128, 128, 128, 60);
+    padding: 7px 16px; font-weight: bold;
+}
+QTabBar::tab:hover { background-color: rgba(128, 128, 128, 40); }
+QTabBar::tab:selected {
+    background-color: rgba(58, 111, 216, 45); border-bottom: 3px solid #3a6fd8;
 }
 QFrame[role="footer"] {
     border: none; border-top: 1px solid rgba(128, 128, 128, 80);
@@ -139,31 +151,63 @@ class FormWidget(QWidget):
         self.form.setContentsMargins(6, 2, 6, 6)
 
 
-def build_panel(panel: QWidget):
-    """Scrolling body and fixed footer: ``(content, body, footer)`` layouts.
-
-    The scroll area lets a floating panel be made smaller than its content;
-    the footer keeps the main action in reach wherever one has scrolled.
-    """
-    panel.setStyleSheet(PANEL_QSS)
-    outer = QVBoxLayout(panel)
-    outer.setContentsMargins(0, 0, 0, 0)
-    outer.setSpacing(0)
+def _scrolling():
+    """``(scroll area, content, body layout)``. It lets a floating panel be made
+    smaller than its content."""
     scroll = QScrollArea()
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QFrame.NoFrame)
-    outer.addWidget(scroll, 1)
     content = QWidget()
     body = QVBoxLayout(content)
     body.setContentsMargins(8, 8, 8, 8)
     body.setSpacing(8)
     scroll.setWidget(content)
+    return scroll, content, body
+
+
+def _outer_layout(panel: QWidget) -> QVBoxLayout:
+    panel.setStyleSheet(PANEL_QSS)
+    outer = QVBoxLayout(panel)
+    outer.setContentsMargins(0, 0, 0, 0)
+    outer.setSpacing(0)
+    return outer
+
+
+def build_panel(panel: QWidget):
+    """Scrolling body and fixed footer: ``(content, body, footer)`` layouts."""
+    outer = _outer_layout(panel)
+    scroll, content, body = _scrolling()
+    outer.addWidget(scroll, 1)
+    return content, body, _add_footer(outer)
+
+
+def build_tabbed_panel(panel: QWidget, names):
+    """Like :func:`build_panel`, with a scrolling body for each tab:
+    ``(head, tabs, [(content, body), ...], footer)``."""
+    outer = _outer_layout(panel)
+    head = QVBoxLayout()
+    head.setContentsMargins(8, 8, 8, 8)
+    outer.addLayout(head)
+    tabs = QTabWidget()
+    tabs.setDocumentMode(True)
+    tabs.tabBar().setExpanding(True)  # the whole width, so that they are seen
+    pages = []
+    for name in names:
+        scroll, content, body = _scrolling()
+        tabs.addTab(scroll, name)
+        pages.append((content, body))
+    outer.addWidget(tabs, 1)
+    return head, tabs, pages, _add_footer(outer)
+
+
+def _add_footer(outer: QVBoxLayout) -> QVBoxLayout:
+    """It keeps the main action in reach wherever one has scrolled."""
     foot = set_role(QFrame(), "footer")
     footer = QVBoxLayout(foot)
     footer.setContentsMargins(8, 8, 8, 8)
     footer.setSpacing(6)
     outer.addWidget(foot)
-    return content, body, footer
+    return footer
 
 
 class _AlignLabels(QObject):

@@ -40,6 +40,9 @@ axis and wobble (`volume.py`), the shift of each colour on the camera
 (`colours.py`) and, for the fusion, the position of every view, in one more run
 on the sum of all colours. Then it calls `reconstruct_volume` for each.
 
+These cards are on the tab *Calculate*. Those on *View and export* only get the
+viewer and work on the volume that `volume_layer()` (`recon_save.py`) names.
+
 ## How to add ...
 
 - **a camera**: a `FrameSource` in `_devices/camera.py`, a line in
@@ -56,7 +59,7 @@ on the sum of all colours. Then it calls `reconstruct_volume` for each.
 - **a light sheet** (other lenses): a line in `SHEETS` in
   `_panels/recon_method.py`.
 - **a card**: a `QGroupBox` in its own file under `_panels/`, one line in the
-  panel.
+  panel (in the reconstruction panel: under the tab it belongs to).
 
 ## Tests
 

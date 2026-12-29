@@ -15,7 +15,7 @@ import napari
 import numpy as np
 from napari.utils.notifications import show_info
 from qtpy.QtCore import QThread, Signal
-from qtpy.QtWidgets import QWidget
+from qtpy.QtWidgets import QVBoxLayout, QWidget
 
 from ._panels.progress import ProgressDisplay
 from ._panels.recon_axis import AxisSettings
@@ -26,10 +26,10 @@ from ._panels.recon_data import DataCard, add_volume
 from ._panels.recon_method import MethodCard
 from ._panels.recon_model import ModelCard
 from ._panels.recon_output import OutputSettings
-from ._panels.recon_save import SaveCard
+from ._panels.recon_save import SaveCard, volume_layer
 from ._panels.recon_show import ShowCard
-from ._panels.style import (Collapsible, build_panel, button, finish_panel, label,
-                            status_text)
+from ._panels.style import (Collapsible, build_tabbed_panel, button, finish_panel, label,
+                            set_role, status_text)
 from ._panels.tooltips import slow_tooltips
 from ._reconstruction import reconstruct_colours
 
@@ -85,8 +85,8 @@ class LSFTReconstructionWidget(QWidget):
     """
     napari widget for Light Sheet Fluorescence Tomography reconstruction.
 
-    Reconstructs 3D volumes from rotational light-sheet data, directly or
-    with the multi-view fusion.
+    One tab calculates 3D volumes from rotational light-sheet data, directly or
+    with the multi-view fusion; the other one shows, saves and exports them.
     """
 
     def __init__(self, napari_viewer: napari.Viewer):
@@ -116,20 +116,55 @@ class LSFTReconstructionWidget(QWidget):
         slow_tooltips(self)
 
     def _build_ui(self):
-        content, layout, footer = build_panel(self)
-        layout.addWidget(label("LSFT Reconstruction", "title"))
-        layout.addWidget(label("3D volume from a rotational light-sheet scan", "hint"))
-        for card in (self.data, self.method, self.colours,
-                     Collapsible("Rotation axis and corrections", self.axis),
-                     self.method.details_card,
-                     Collapsible("Output and filters", self.output), self.contrast,
-                     self.capillary, self.show_card, self.model, self.save):
-            layout.addWidget(card)
-        layout.addStretch()
+        head, self.tabs, pages, footer = build_tabbed_panel(self, ("Calculate", "View and export"))
+        head.addWidget(label("LSFT Reconstruction", "title"))
+        self.lbl_volume = label("", "hint")
+        cards = (
+            # From the raw stack to the volume.
+            (self.data, self.method, self.colours,
+             Collapsible("Rotation axis and corrections", self.axis),
+             self.method.details_card,
+             Collapsible("Size and filters", self.output)),
+            # What is done with a finished volume.
+            (self.lbl_volume, label("Prepare", "heading"), self.contrast, self.capillary,
+             label("Save", "heading"), self.save, self.show_card, self.model),
+        )
+        for (content, layout), of_tab in zip(pages, cards):
+            for card in of_tab:
+                layout.addWidget(card)
+            layout.addStretch()
+            finish_panel(content)
+
         # Always in reach, wherever the panel is scrolled to.
-        for w in (self.lbl_result, self.progress.bar, self.progress.text, self.btn_reconstruct):
+        self._start = set_role(QWidget(), "plain")
+        row = QVBoxLayout(self._start)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.lbl_result)
+        row.addWidget(self.btn_reconstruct)
+        for w in (self.progress.bar, self.progress.text, self._start):
             footer.addWidget(w)
-        finish_panel(content)
+        self._footer = footer.parentWidget()
+        self.tabs.currentChanged.connect(self._show_footer)
+        self._show_footer()
+
+        layers = self.viewer.layers
+        for event in (layers.events.inserted, layers.events.removed,
+                      layers.selection.events.active):
+            event.connect(self._show_volume)
+        self._show_volume()
+
+    def _show_footer(self, *_):
+        """The button belongs to the calculation; its progress is seen on both tabs."""
+        calculate = self.tabs.currentIndex() == 0
+        self._start.setVisible(calculate)
+        self._footer.setVisible(calculate or not self.btn_reconstruct.isEnabled())
+
+    def _show_volume(self, *_):
+        """Which volume the cards for a finished one work on."""
+        layer = volume_layer(self.viewer)
+        self.lbl_volume.setText(
+            "No volume yet: calculate one first." if layer is None else
+            f"Volume: <b>{layer.name}</b>. For another one, select it in the layer list.")
 
     def _stack_changed(self):
         self.method.follow_scan(self.data.light_sheet, *self.data.pixel_size)
@@ -190,8 +225,7 @@ class LSFTReconstructionWidget(QWidget):
 
     def _on_finished(self, volumes):
         took = self.progress.elapsed()
-        self.progress.stop()
-        self.btn_reconstruct.setEnabled(True)
+        self._stopped()
         several = len(volumes) > 1
         for volume, laser in zip(volumes, self._lasers):
             add_volume(self.viewer, volume, self._voxel_um, laser if several else None)
@@ -203,7 +237,11 @@ class LSFTReconstructionWidget(QWidget):
             f"(X={volume.shape[0]}, Y={volume.shape[1]}, Z={volume.shape[2]}); "
             f"{_summary(self._infos, self._lasers, self._pixel_um)}; took {took}")
 
-    def _on_error(self, msg):
+    def _stopped(self):
         self.progress.stop()
         self.btn_reconstruct.setEnabled(True)
+        self._show_footer()
+
+    def _on_error(self, msg):
+        self._stopped()
         show_info(f"Reconstruction error: {msg}")
