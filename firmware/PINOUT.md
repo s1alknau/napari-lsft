@@ -86,6 +86,17 @@ The plugin uses the light-sheet sweep (`/sheet_act`), whose rate is set directly
 | Rounded triangle (default) | even over the central 79 % | 456 Hz |
 | Sine | ends brighter | 326 Hz |
 
+## Camera trigger
+
+Not yet run on the rig. The board gives one pulse on its frame output (GPIO 4, 3.3 V) at the start of a sweep, once per requested image. Wiring to a Daheng MER2-U3 camera (8-pin I/O connector), with everything unpowered:
+
+| Galvo board, SMA "Frame" | Camera |
+|---|---|
+| shield, connect first | pin 2, GPIO GND |
+| centre | pin 5, Line2 (high from 1.9 V) |
+
+Not to Line0 (pin 1): that input needs at least 5 V. The camera's "-L" versions have no trigger input.
+
 ## Power-up and power-down
 
 **On**

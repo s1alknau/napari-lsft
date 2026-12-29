@@ -21,7 +21,7 @@ Source of truth is [`src/config.h`](src/config.h); this table only mirrors it.
 | 19 | 4 | 405 nm |
 
 The wavelength column is the rig's own labelling, held in `LASER_LINES` in
-[`_control_widget.py`](../src/napari_lsft/_control_widget.py) — the firmware
+[`_panels/lasers.py`](../src/napari_lsft/_panels/lasers.py) — the firmware
 only knows channel numbers.
 
 ### A axis — capillary rotation (28BYJ-48 + ULN2003)
@@ -120,7 +120,7 @@ So 0 V sits at **code 4068**, full deflection (+5 V) at **code 1571**, and
 voltage *falls* as the code rises. Code 2048 — the obvious "middle" — puts
 4 V on the scanner, 80 % of full deflection: that is what held the mirror
 against its stop and cooked the driver for weeks. The constants live in
-`napari_lsft/_galvo.py`; re-measure with `tools/galvo_test.py` if the board is
+`napari_lsft/_devices/galvo.py`; re-measure with `tools/galvo_test.py` if the board is
 ever swapped.
 
 ### Bipolar output (DAC gain 2×) — predicted, measured 2026-12-17
@@ -175,7 +175,7 @@ to it together:
 | 2 | same | `galvoctl.py status` | reports `DAC_ZERO 2034`, `DAC_POS_5V 786`, `DAC_NEG_5V 3282` |
 | 3 | same | `galvoctl.py --axis X calibrate`, read each step; same with `--axis Y` | five readings from ≈+4 V to ≈−4 V, falling |
 | 4 | — | `galvoctl.py fit <code:volts …>` | residual < 0.1 V; 0 V within ±10 codes of 2034, ±5 V within ±15 codes of 786 / 3282 |
-| 5 | if 4 differs | put the fitted line into `_galvo.py` (`DAC_V_*`) and the three codes into `SPIRenderer.h`, rebuild, repeat 1–4 | — |
+| 5 | if 4 differs | put the fitted line into `_devices/galvo.py` (`DAC_V_*`) and the three codes into `SPIRenderer.h`, rebuild, repeat 1–4 | — |
 | 6 | plugs on, 24 V on (switch-on sequence above) | hold ±0.5 V, then a ±0.5 V sweep | mirror swings both sides of rest; galvos cold after a minute |
 
 If step 1 shows anything but ≈0 V, or step 3 does not cross zero, go back to
@@ -275,7 +275,7 @@ not measured here). The Stand 6 raytrace (`LSFT_inventor/optik/ERGEBNIS.md`)
 gives the sheet 0.87 mm (galvo 1, X) / 0.86 mm (galvo 2, Y) of travel per
 *mechanical* degree, loss-free to ±3° / ±4° mechanical — about ±1.5 V / ±2 V.
 So 1 V ≈ 1.7 mm of sheet travel; the plugin shows this next to the sweep
-settings (`sheet_geometry()` in `_galvo.py`). The 700 mA in section 7 comes
+settings (`sheet_geometry()` in `_devices/galvo.py`). The 700 mA in section 7 comes
 from an earlier manual; it is the stricter figure and stays the limit.
 
 ### Signal
@@ -531,7 +531,7 @@ host:
   `galvoSafeCode()` (`SPIRenderer.h`), which clamps codes to
   **1571…4095**, i.e. 0…+5 V. This covers scans, offsets, point clouds and
   SINGLE positions. The limits `GALVO_CODE_ZERO_V` / `GALVO_CODE_FULL_V`
-  mirror `napari_lsft/_galvo.py`; change both if the board is swapped.
+  mirror `napari_lsft/_devices/galvo.py`; change both if the board is swapped.
 - **The DAC is written at once.** The vendor's 4 s LDAC "test" in the
   renderer constructor is gone; the first DAC words after SPI init park
   both axes at 0 V.
@@ -596,7 +596,7 @@ Two software changes aimed at the switch-on problem. Neither replaces the
 USB-Serial/JTAG resets the chip when RTS is set while DTR is clear. pyserial's
 default open asserts both lines one after the other, and Windows drops them
 again on close — each passes through that state. `open_without_reset()` in
-`napari_lsft/_galvo.py` (and the same three lines in `selftest.py` and
+`napari_lsft/_devices/galvo.py` (and the same three lines in `selftest.py` and
 `testfw.py`) sets `dtr = rts = False` *before* `open()`, so pyserial writes
 them disabled into the DCB and they never change. `connect()` asks for
 `/state_get` at once and waits out a boot only if that goes unanswered.
@@ -774,6 +774,6 @@ signal input (`+` against `−`), not at the coil.
 | Coil current | 700 mA average max (manual) |
 | Galvo temperature | switch off above 45 °C (manual) |
 | Scanner signal input | ±5 V differential, 200 kΩ (40K-HT) — enforced in software by `SCANNER_INPUT_V` and the firmware's code window |
-| Scan speed | at most ≈0.13 V per DAC write and ≈1 V/ms (gain 2x: 32 codes, 250 codes/ms): 0…5 V takes ≥ 5 ms, a full ±5 V sweep ≤ ≈50 Hz. Enforced on every DAC word by the firmware (`sendCodes()`, `SPIRenderer.h`) and mirrored in `_galvo.py`. Conservative for a 40 Kpps scanner; the datasheet gives no large-signal bandwidth — raise only against a temperature run. |
+| Scan speed | at most ≈0.13 V per DAC write and ≈1 V/ms (gain 2x: 32 codes, 250 codes/ms): 0…5 V takes ≥ 5 ms, a full ±5 V sweep ≤ ≈50 Hz. Enforced on every DAC word by the firmware (`sendCodes()`, `SPIRenderer.h`) and mirrored in `_devices/galvo.py`. Conservative for a 40 Kpps scanner; the datasheet gives no large-signal bandwidth — raise only against a temperature run. |
 | Driver supply | ±15 V nominal, running on ±12 V here |
 | Heatsink | the driver's black bracket must stay on — it is the TDA2030's heatsink |

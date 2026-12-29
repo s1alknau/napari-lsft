@@ -4,7 +4,7 @@ Direct ESP32 (UC2) hardware control for LSFT, via the UC2-REST library.
 This lets the napari-lsft plugin drive the whole UC2 ESP32 board itself -
 laser, LED, light-sheet galvo and the motors (X/Y/Z + the A rotation axis) -
 instead of routing control through ImSwitch. ImSwitch is then only needed for
-the camera stream (see :mod:`napari_lsft._camera`).
+the camera stream (see :mod:`napari_lsft._devices.camera`).
 
 The ESP32 speaks over a single serial (COM) port, which only one process may
 open. So if this controller owns the ESP32, the ImSwitch setup must NOT define
@@ -260,9 +260,10 @@ class ESP32Controller:
 
     def move_xyz(self, x=0, y=0, z=0, speed=(10000, 10000, 10000),
                  is_absolute=False, blocking=True):
-        """Optional translation stage move (X/Y/Z)."""
-        self.client.motor.move_xyz(
-            value=(x, y, z), speed=speed,
+        """Translation in motor steps (X/Y/Z); see :mod:`.stage` for one in
+        micrometres with limits."""
+        self.client.motor.move_xyza(
+            steps=(0, x, y, z), speed=(0, *speed),
             is_absolute=is_absolute, is_blocking=blocking,
         )
 

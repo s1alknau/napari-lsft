@@ -2,13 +2,13 @@
 Hardware-free LSFT rig for testing the acquisition and reconstruction path.
 
 :class:`SimulatedRig` stands in for *both* halves of an acquisition: it
-implements the :class:`~napari_lsft._hardware.ESP32Controller` methods used by
+implements the :class:`~napari_lsft._devices.lsft_board.ESP32Controller` methods used by
 :func:`~napari_lsft._acquire.acquire_stack` and the
-:class:`~napari_lsft._camera.FrameSource` interface. It needs no camera, no
+:class:`~napari_lsft._devices.camera.FrameSource` interface. It needs no camera, no
 ESP32 and no running ImSwitch::
 
     from napari_lsft._acquire import acquire_stack
-    from napari_lsft._simulate import SimulatedRig
+    from napari_lsft._devices.simulate import SimulatedRig
 
     rig = SimulatedRig()
     stack = acquire_stack(rig, rig, n_angles=90, auto_galvo=False)
@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ._camera import FrameSource
+from .camera import FrameSource
 
 
 def make_phantom(n_x: int = 48, size: int = 96, seed: int = 0) -> np.ndarray:
@@ -110,6 +110,10 @@ class SimulatedRig(FrameSource):
         (``volume > 2 % of its maximum``).
     """
 
+    #: The entry of the reconstruction panel's light sheets that fits its scans.
+    light_sheet = "Simulation: small phantom"
+    exposes_on_request = True
+
     def __init__(self, n_x: int = 48, size: int = 96, noise: float = 0.01,
                  seed: int = 0, dtype=np.uint16, sheet_sigma: float = 1.0,
                  axis_offset: float = 0.0, axis_tilt: float = 0.0,
@@ -139,12 +143,14 @@ class SimulatedRig(FrameSource):
         ref = float(self._volume.max())
         self._ref = ref if ref > 0 else 1.0
         self._angle = 0.0
-        self._laser = 0
+        self._lines = {}  # laser channel: power
         self._sheet = False
         self._noise = float(noise)
         self._dtype = np.dtype(dtype)
         self._rng = np.random.default_rng(seed + 1)
         self.position = {"X": 0.0, "Y": 0.0, "Z": 0.0}
+        #: A SimulatedStage that shifts and defocuses the images.
+        self.stage = None
 
     # ---- FrameSource ----
     def open(self) -> "SimulatedRig":
@@ -221,11 +227,35 @@ class SimulatedRig(FrameSource):
                 frame, [np.broadcast_to(xs, (n_x, n_y)), ys - sh],
                 order=1, mode="constant", cval=0.0)
 
+        if self.stage is not None:  # 10 um per pixel, 1 px blur per 10 um
+            from scipy.ndimage import gaussian_filter
+            at = self.stage.position()
+            # The stage position is the point in the image centre: X + looks
+            # further right, Y + further up (as in the test scene).
+            frame = shift(frame, (at["Y"] / 10.0, -at["X"] / 10.0), order=1,
+                          mode="constant")
+            frame = gaussian_filter(
+                frame, abs(at["Z"] - self.stage.focus_um) / 10.0, mode="constant")
+
         if self._haze > 0:
             from scipy.ndimage import gaussian_filter
             frame = frame + self._haze * gaussian_filter(frame, self._haze_sigma, mode="constant")
         # Illumination: no laser, no signal. Keeps the control path honest.
-        frame = frame * (self._laser / 255.0)
+        return self._digitise(frame * (self._laser / 255.0))
+
+    @property
+    def _laser(self) -> int:
+        """Power of all lines together."""
+        return sum(self._lines.values())
+
+    @property
+    def display_range(self):
+        """Fixed contrast for the live view: darkness stays dark."""
+        top = np.iinfo(self._dtype).max * 0.9 if self._dtype.kind in "ui" else self._ref
+        return (0.0, float(top))
+
+    def _digitise(self, frame) -> np.ndarray:
+        """Camera offset, noise and the camera's number format."""
         if self._offset > 0:
             frame = frame + self._offset * self._ref
         if self._noise > 0:
@@ -240,7 +270,7 @@ class SimulatedRig(FrameSource):
         return frame.astype(self._dtype)
 
     def close(self) -> None:
-        self._laser = 0
+        self._lines.clear()
         self._sheet = False
 
     # ---- ESP32Controller stand-in ----
@@ -252,13 +282,13 @@ class SimulatedRig(FrameSource):
         return True
 
     def set_laser(self, value: int, channel: int = 1):
-        self._laser = int(value)
+        self._lines[channel] = int(value)
 
     def laser_on(self, value: int = 128, channel: int = 1):
-        self._laser = int(value)
+        self.set_laser(value, channel)
 
     def laser_off(self, channel: int = 1):
-        self._laser = 0
+        self.set_laser(0, channel)
 
     def light_sheet_on(self, frequency: float = 10, amplitude: float = 1,
                        offset: float = 0, channel: int = 1, value=None):

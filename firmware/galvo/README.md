@@ -12,7 +12,7 @@ not our own code:
 It lives here rather than in a separate clone so the rig is reproducible from
 one repository: the LSFT board's firmware is in [`../`](../README.md), the
 galvo board's is here, and the client that drives it is
-[`napari_lsft/_galvo.py`](../../src/napari_lsft/_galvo.py).
+[`napari_lsft/_devices/galvo.py`](../../src/napari_lsft/_devices/galvo.py).
 
 Only what is needed to build the XIAO target was copied. The upstream `KICAD/`
 folder (35 MB of schematics) and `data/` (laser-show `.ild` files) were left

@@ -308,7 +308,7 @@ toggling the lines is worse — the port re-enumerates and the read throws.)
 *Update 2026-12-17:* the way round it is to never change the lines at all:
 set `dtr = rts = False` on an unopened `serial.Serial()` and only then call
 `open()` — pyserial writes them disabled into the DCB, so open and close pass
-no reset state. `napari_lsft._galvo.open_without_reset()` does this and only
+no reset state. `napari_lsft._devices.galvo.open_without_reset()` does this and only
 waits out a boot if the first query goes unanswered. Not yet confirmed on the
 rig; see `firmware/MEASUREMENT_LOG.md`, *Reset-free port and boot park*.
 
@@ -364,13 +364,13 @@ the scan engine, and then maintaining a private protocol dialect.
 
 ## ✅ Wired into the plugin
 
-[`napari_lsft/_galvo.py`](../src/napari_lsft/_galvo.py) is the client. It
+[`napari_lsft/_devices/galvo.py`](../src/napari_lsft/_devices/galvo.py) is the client. It
 encapsulates all three quirks above: it waits out the reboot on connect, splits
 the configuration into short commands, and re-applies the sweep on every
 connect rather than trusting the board to remember it.
 
 ```python
-from napari_lsft._galvo import GalvoScanner
+from napari_lsft._devices.galvo import GalvoScanner
 
 with GalvoScanner(port="COM7") as sheet:
     sheet.configure_sheet(center=2048, width=1024, step=4, dwell_us=20)
@@ -385,7 +385,7 @@ the matching :class:`ESP32Controller` methods, so the scanner can be handed to
 ignores the old `frequency` / `amplitude` keywords — those described the
 ESP32's own DAC waveform and have no counterpart here.
 
-In the widget: a **Galvo port** field and **Connect galvo** button sit under the
+In the widget: a **Galvo board** row with its port and a **Connect** button sit under the
 ESP32 connection, and the old *Galvo freq / amplitude* spinboxes are replaced by
 the sweep geometry — centre, width, step, dwell, and where the slow axis parks,
 all in DAC counts. **Light sheet ON/OFF** now drives this board; with no galvo
@@ -483,7 +483,7 @@ a fixed 3.4 V instead of swinging.
 **2. The command range is double what the scanner takes.** Driving the full DAC
 range asks for twice the deflection the mirror has, so it runs to its end stop
 and the servo pushes against it — consistent with ±12 V measured across the
-coil output. `_galvo.py` now clamps every code it sends to the ±5 V window
+coil output. `_devices/galvo.py` now clamps every code it sends to the ±5 V window
 (DAC 1024…3071); see `SCANNER_INPUT_V` there.
 
 ## What stays as it is

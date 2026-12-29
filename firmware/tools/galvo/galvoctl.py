@@ -24,7 +24,7 @@ import sys
 import time
 
 try:
-    from napari_lsft._galvo import (DAC_FULL_CODE, DAC_MAX, DAC_NEG_FULL_CODE,
+    from napari_lsft._devices.galvo import (DAC_FULL_CODE, DAC_MAX, DAC_NEG_FULL_CODE,
                                     DAC_ZERO_CODE, SHEET_SHAPES,
                                     GalvoNotAvailable, GalvoScanner,
                                     code_to_volts, volts_to_code)
@@ -170,7 +170,7 @@ def cmd_calibrate(g, args):
     At DAC gain 1x the output was unipolar with 0 V at code 4068, and
     believing code 2048 was mid-scale parked the mirror at 80 % of full
     deflection and cooked the driver over several weeks. The gain-2x
-    (bipolar) line in _galvo.py is predicted from that, and this is how it
+    (bipolar) line in _devices/galvo.py is predicted from that, and this is how it
     gets confirmed.
 
     Read the differential voltage at the driver's signal input at each step,
@@ -219,7 +219,7 @@ def cmd_fit(args):
     print(f"  -5 V at code {(-5 - intercept) / slope:.0f}")
     print("\nfor firmware/galvo/src/SPIRenderer.h: GALVO_CODE_ZERO_V, "
           "GALVO_CODE_POS_5V, GALVO_CODE_NEG_5V = the three codes above")
-    print("\nfor napari_lsft/_galvo.py:")
+    print("\nfor napari_lsft/_devices/galvo.py:")
     print(f"  DAC_V_AT_CODE_0 = {intercept:.3f}")
     print(f"  DAC_V_PER_CODE  = {slope:.7f}")
 

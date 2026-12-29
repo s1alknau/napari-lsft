@@ -6,8 +6,7 @@ frames straight to disk (HDF5 or Zarr), one angle at a time, so long scans are
 never held entirely in RAM and survive a crash mid-acquisition.
 """
 
-from pathlib import Path
-from typing import Any, List, Optional, Sequence, Tuple, Union
+from typing import Any, List
 
 import numpy as np
 
@@ -43,6 +42,8 @@ class IncrementalStackWriter:
         else:
             self.fmt = "hdf5"
             self.path += ".h5"
+        #: Stored with the frames; filled in before the first one.
+        self.attrs = {"axes": axes, "description": "LSFT raw acquisition frames"}
         self._handle = None   # h5py.File or None
         self._ds = None       # dataset / zarr array
         self._i = 0
@@ -57,14 +58,12 @@ class IncrementalStackWriter:
                 "frames", shape=shape, dtype=frame.dtype,
                 chunks=chunks, compression="gzip",
             )
-            self._ds.attrs["axes"] = self.axes
-            self._ds.attrs["description"] = "LSFT raw acquisition frames"
         else:
             import zarr
             self._ds = zarr.open(self.path, mode="w", shape=shape,
                                  chunks=chunks, dtype=frame.dtype)
-            self._ds.attrs["axes"] = self.axes
-            self._ds.attrs["description"] = "LSFT raw acquisition frames"
+        for key, value in self.attrs.items():
+            self._ds.attrs[key] = value
 
     def append(self, frame: np.ndarray) -> None:
         frame = np.asarray(frame)

@@ -62,7 +62,7 @@ static const char *TAG = "Renderer";
 
 // ---------------------------------------------------------------------------
 // Galvo safety limits -- the one place the firmware knows what the scanner
-// may receive. Mirror of napari_lsft/_galvo.py; re-measure both if the board
+// may receive. Mirror of napari_lsft/_devices/galvo.py; re-measure both if the board
 // is swapped (tools/galvo/galvoctl.py fit).
 //
 // The output stage (upstream KICAD/, LM324) is a difference amplifier of
@@ -117,7 +117,7 @@ static inline int galvoSafeCode(int code)
 // for a 40 Kpps scanner (small-step response <= 0.5 ms); the datasheet gives
 // no large-signal bandwidth. Raise only against a temperature run
 // (drivers: 1 A mean; galvos: 45 degC).
-// Mirror of napari_lsft/_galvo.py (GALVO_MAX_JUMP_CODES, ...).
+// Mirror of napari_lsft/_devices/galvo.py (GALVO_MAX_JUMP_CODES, ...).
 // ---------------------------------------------------------------------------
 #define GALVO_MAX_JUMP_CODES 32          // ~0.13 V
 #define GALVO_MAX_SLEW_CODES_PER_MS 250  // ~1 V/ms
@@ -139,7 +139,7 @@ static inline int galvoSafeCode(int code)
 // so the slew limit caps the frequency at
 //   f_max = GALVO_MAX_SLEW_CODES_PER_MS * 1000 / (V * WIDTH / 2)
 // and /sheet_act lowers a faster request to f_max rather than let sendCodes()
-// distort the waveform. Mirror of napari_lsft/_galvo.py (sheet_peak_slope).
+// distort the waveform. Mirror of napari_lsft/_devices/galvo.py (sheet_peak_slope).
 // ---------------------------------------------------------------------------
 static inline float sheetPeakSlope(float round)
 {
@@ -154,6 +154,15 @@ static inline float sheetMaxHz(int width, float round)
   if (width <= 0) return 0.0f;
   return GALVO_MAX_SLEW_CODES_PER_MS * 1000.0f / (sheetPeakSlope(round) * width * 0.5f);
 }
+
+// ---------------------------------------------------------------------------
+// Camera trigger in light-sheet mode (/trig_act): one pulse on the FRAME
+// output at the start of the next sweep (phase 0, one end of the sheet), then
+// nothing until the next request. A sweep start seen later than
+// SHEET_TRIG_LATE_US -- serial was being handled -- is skipped for the next
+// one, so the pulse always marks the same point of the sweep.
+// ---------------------------------------------------------------------------
+#define SHEET_TRIG_LATE_US 200
 
 typedef struct spi_device_t *spi_device_handle_t; ///< Handle for a device on a SPI bus
 
@@ -198,6 +207,9 @@ private:
   int sheetOther = GALVO_CODE_ZERO_V;
   int64_t sheetT0 = 0;
   float sheetPhase = 0.25f;
+  int trigPulseUs = 0;       // armed: length of the pulse to send, 0 = idle
+  int64_t trigClearUs = 0;   // pulse running: when to end it, 0 = none
+  void  triggerTick(int64_t now, bool sweepStart);
 
   // Point cloud mode
   std::vector<uint16_t> pointCloudX;
@@ -220,6 +232,9 @@ public:
   // the main loop can read serial in between.
   void setSheet(int axis, int centre, int width, float hz, float round, int other);
   void sweepFor(uint32_t budgetUs);
+  // One pulse on the FRAME output at the next sweep start (see above).
+  void armSheetTrigger(int pulseUs);
+  void cancelSheetTrigger();
   
   // Point cloud methods
   void clearPointCloud();

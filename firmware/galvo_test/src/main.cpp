@@ -18,7 +18,7 @@
 //
 // Codes are clamped to CODE_MIN..CODE_MAX, the +/-5 V the scanner accepts --
 // the board itself spans +/-10 V, and the extra range only presses the mirror
-// against its end stop. Same limit as SCANNER_INPUT_V in _galvo.py.
+// against its end stop. Same limit as SCANNER_INPUT_V in _devices/galvo.py.
 
 #include <Arduino.h>
 #include <SPI.h>

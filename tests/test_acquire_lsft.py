@@ -13,7 +13,6 @@ Runnable either with pytest or directly:  python test_acquire_lsft.py
 import importlib.util
 import json
 import socket
-import sys
 import threading
 import tempfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -23,8 +22,8 @@ from urllib.parse import urlparse, parse_qs
 import numpy as np
 import tifffile
 
-# import the script under test from the parent directory
-_ACQ = Path(__file__).resolve().parent.parent / "acquire_lsft.py"
+# import the script under test from acquisition/
+_ACQ = Path(__file__).resolve().parent.parent / "acquisition" / "acquire_lsft.py"
 _spec = importlib.util.spec_from_file_location("acquire_lsft", _ACQ)
 acquire_lsft = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(acquire_lsft)

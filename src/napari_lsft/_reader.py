@@ -91,6 +91,14 @@ def _lazy_tiff_page_stack(path, n_pages, shape, dtype):
         return tifffile.imread(path, key=range(n_pages))
 
 
+def _about_scan(attrs) -> dict:
+    """What a scan of this plugin has stored with its frames."""
+    out = {key: str(attrs[key]) for key in ("objective", "light_sheet", "laser", "scan") if key in attrs}
+    if "pixel_um" in attrs:
+        out["pixel_um"] = float(attrs["pixel_um"])
+    return out
+
+
 def read_hdf5(path: Union[str, List[str]]):
     """Read HDF5 file. Uses the first 3D dataset found or 'data' key."""
     if isinstance(path, list):
@@ -103,15 +111,15 @@ def read_hdf5(path: Union[str, List[str]]):
         # fall back to the recursive search below.
         for key in ("data", "images", "projections", "stack"):
             if key in f and isinstance(f[key], h5py.Dataset) and f[key].ndim >= 3:
-                data = f[key][:]
+                data, about = f[key][:], _about_scan(f[key].attrs)
                 break
         else:
             # Find first 3D dataset
-            data = None
+            data, about = None, {}
             def _find_3d(name, obj):
-                nonlocal data
+                nonlocal data, about
                 if isinstance(obj, h5py.Dataset) and obj.ndim >= 3 and data is None:
-                    data = obj[:]
+                    data, about = obj[:], _about_scan(obj.attrs)
             f.visititems(_find_3d)
 
         if data is None:
@@ -119,7 +127,7 @@ def read_hdf5(path: Union[str, List[str]]):
 
     meta = {
         "name": Path(path).stem,
-        "metadata": {"source": path, "format": "hdf5"},
+        "metadata": {"source": path, "format": "hdf5", **about},
     }
     return [(data, meta, "image")]
 
@@ -171,7 +179,7 @@ def read_zarr(path: Union[str, List[str]]):
 
     meta = {
         "name": Path(path).stem,
-        "metadata": {"source": path, "format": "zarr"},
+        "metadata": {"source": path, "format": "zarr", **_about_scan(arr.attrs)},
     }
     return [(data, meta, "image")]
 

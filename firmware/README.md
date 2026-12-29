@@ -65,7 +65,7 @@ For wiring checks without a PC there is a stand-alone sketch in [`test_laser_ste
 
 | Program | Setting |
 |---|---|
-| napari plugin | `STEPS_PER_TURN` in [`_hardware.py`](../src/napari_lsft/_hardware.py) |
+| napari plugin | `STEPS_PER_TURN` in [`_devices/lsft_board.py`](../src/napari_lsft/_devices/lsft_board.py) |
 | `acquire_lsft.py` | `--units-per-rev` |
 | ImSwitch | `"stepsPerTurn"` of the rotator |
 

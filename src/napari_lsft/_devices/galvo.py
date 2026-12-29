@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 import time
 from typing import Any, Dict, Optional
 
@@ -267,6 +268,19 @@ def sheet_max_hz(width: int, rounding: float) -> float:
             / (sheet_peak_slope(rounding) * int(width) / 2))
 
 
+def whole_sweeps(exposure_s: float, hz: float, max_s: float = 1.0) -> float:
+    """Exposure nearest to ``exposure_s`` that covers a whole number of sweeps
+    (there and back), at least one and at most ``max_s``.
+
+    A rolling shutter starts each row at another moment of the sweep; only
+    over whole sweeps does every row still collect the same light.
+    """
+    n = min(max(1, round(exposure_s * hz)), math.floor(max_s * hz + 1e-9))
+    if n < 1:
+        raise ValueError(f"One sweep at {hz:g} Hz is longer than {max_s:g} s.")
+    return n / hz
+
+
 def sheet_uniform_fraction(rounding: float) -> float:
     """Fraction of the sheet's length swept at constant speed -- i.e. evenly
     lit. 1 for a triangle, 0 for a sine."""
@@ -450,6 +464,9 @@ class GalvoScanner:
         bounds = (volts_to_code(abs(max_volts)), volts_to_code(-abs(max_volts)))
         self._code_lo, self._code_hi = min(bounds), max(bounds)
         self._serial = None
+        self._lock = threading.RLock()  # the scan and the panel both send
+        #: The firmware can trigger a camera (:meth:`trigger_frame`).
+        self.can_trigger = False
         self._qid = 0
         self._sheet: Dict[str, Any] = dict(
             center=DAC_SAFE_CENTER, width=DAC_SAFE_WIDTH, hz=100.0,
@@ -517,6 +534,7 @@ class GalvoScanner:
         want = {"DAC_ZERO": DAC_ZERO_CODE, "DAC_POS_5V": DAC_FULL_CODE,
                 "DAC_NEG_5V": DAC_NEG_FULL_CODE}
         got = {k: info.get(k) for k in want}
+        self.can_trigger = bool(info.get("TRIG_ACT"))
         if got != want:
             self.close()
             raise GalvoNotAvailable(
@@ -557,6 +575,10 @@ class GalvoScanner:
         Returns ``None`` on timeout. Keep payloads short: see the module
         docstring on why a long one is dropped without a reply.
         """
+        with self._lock:
+            return self._command(payload, wait)
+
+    def _command(self, payload, wait):
         if self._serial is None:
             raise GalvoNotAvailable("Not connected - call connect() first.")
 
@@ -638,6 +660,22 @@ class GalvoScanner:
     def light_sheet_off(self) -> bool:
         """Stop sweeping and park both mirrors at rest (0 V)."""
         return self.park()
+
+    def trigger_frame(self, pulse_us: int = 100) -> None:
+        """One pulse on the FRAME output at the start of the next sweep.
+
+        Returns as soon as the board has accepted it; the pulse follows
+        within one sweep. Raises if the sheet is not sweeping or the firmware
+        does not know the command.
+        """
+        if not self.can_trigger:
+            raise GalvoNotAvailable(
+                "The galvo firmware cannot trigger a camera yet. Flash the "
+                "current one (firmware/galvo).")
+        reply = self.command({"task": "/trig_act", "PULSE": int(pulse_us)}, wait=2.0)
+        if not reply or reply.get("status") != "success":
+            why = (reply or {}).get("info", "no answer")
+            raise GalvoNotAvailable(f"Galvo board did not trigger: {why}.")
 
     def park(self, x: Optional[int] = None, y: Optional[int] = None) -> bool:
         """Hold the mirrors at a fixed position (SINGLE mode).
