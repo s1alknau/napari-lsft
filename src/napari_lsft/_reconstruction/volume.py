@@ -1,6 +1,7 @@
 """From a raw stack to a volume, step by step."""
 
 import concurrent.futures
+from dataclasses import replace
 from typing import Optional
 
 import numpy as np
@@ -9,6 +10,7 @@ from scipy.ndimage import shift as nd_shift
 
 from .axis import estimate_rotation_axis
 from .capillary import brightest_in_view
+from .colours import ColourShift, measure_colour_shift, straighten_colour
 from .common import angles_rad
 from .corrections import estimate_wobble, normalize_intensity
 from .direct import reconstruct_slice
@@ -177,46 +179,110 @@ def reconstruct_volume(
     return volume
 
 
-def reconstruct_colours(stacks, infos=None, progress_callback=None, **params) -> list:
+def reconstruct_colours(stacks, infos=None, progress_callback=None,
+                        colour_shifts="auto", **params) -> list:
     """Volumes of the stacks of one scan, recorded with different lasers.
 
-    Axis and wobble are those of the capillary, so they are found once, in the
-    sum of all stacks, and used for every colour: the volumes fit together.
+    They fit together: axis, wobble and the views' positions are those of the
+    capillary, so they are found once, in the sum of all stacks, and used for
+    every colour. Before that the frames of the other colours are laid on
+    those of the first, see :mod:`.colours`: ``colour_shifts`` is a
+    :class:`ColourShift` per stack, "auto" to measure them, or None.
+
     ``params`` as for :func:`reconstruct_volume`; ``infos``: a dictionary per
-    stack, filled the same way. For a single stack it is the same as that.
+    stack, filled the same way, and with "colour_shift". For a single stack it
+    is the same as that.
     """
     stacks = list(stacks)
     infos = [{} for _ in stacks] if infos is None else infos
     n = len(stacks)
-    if n > 1 and len({np.shape(s) for s in stacks}) > 1:
+    if n == 1:
+        return [reconstruct_volume(stacks[0], info=infos[0],
+                                   progress_callback=progress_callback, **params)]
+    if len({np.shape(s) for s in stacks}) > 1:
         raise ValueError("The colours of a scan must have the same number and size of frames.")
-    shared = {}
-    if n > 1 and (params.get("auto_center", True) or params.get("correct_wobble")):
-        if progress_callback is not None:
-            Progress(progress_callback, {"axis": 1.0}).step("axis", "Axis and wobble, all colours")
-        shared = _find_in_all(stacks, params)
-        params = {**params, "auto_center": False, "correct_wobble": False,
-                  "center_offset": shared["axis_offset_px"],
-                  "axis_tilt": shared.pop("tilt_full"),
-                  "wobble_shifts": shared.get("wobble_shifts_px")}
+    fusion = params.get("fusion")
+    register = fusion is not None and fusion.register_views
+    parts = n + bool(register)
+    begin = Progress(progress_callback, {"colours": 1.0})
+    begin.step("colours", "Aligning the colours")
+
+    shared, auto_center = {}, params.get("auto_center", True)
+    if auto_center or params.get("correct_wobble"):
+        shared, params = _found_once(stacks, params)
+    if isinstance(colour_shifts, str):
+        colour_shifts = _measure_shifts(stacks, params)
+    if colour_shifts is not None:
+        moved = not all(shift.nothing for shift in colour_shifts)
+        stacks = [straighten_colour(stack, shift, params.get("n_workers", 4))
+                  for stack, shift in zip(stacks, colour_shifts)]
+        if moved and auto_center:  # once more, now that they lie on each other
+            found, params = _found_once(stacks, {**params, "auto_center": True})
+            shared.update(found)
+        for info, shift in zip(infos, colour_shifts):
+            info["colour_shift"] = shift
+
+    def report_part(i, name):
+        def show(value, total, text=""):
+            progress_callback(i * total + value, parts * total, f"{name}, {text}")
+        return progress_callback and show
+
+    if register:
+        # The positions settle early; the volume of this run is not used.
+        info = {}
+        total = _sum(stacks)
+        reconstruct_volume(
+            total, info=info, progress_callback=report_part(0, "All colours, view positions"),
+            **{**params, "fusion": replace(fusion, iterations=min(fusion.iterations, 11))})
+        del total
+        params = {**params, "fusion": replace(
+            fusion, register_views=False, view_shifts=info["view_shifts"])}
 
     volumes = []
     for i, (stack, info) in enumerate(zip(stacks, infos)):
-        def show(value, total, text="", i=i):
-            progress_callback(i * total + value, n * total,
-                              f"Colour {i + 1} of {n}, {text}" if n > 1 else text)
         volumes.append(reconstruct_volume(
-            stack, info=info, progress_callback=progress_callback and show, **params))
+            stack, info=info, progress_callback=report_part(
+                i + bool(register), f"Colour {i + 1} of {n}"), **params))
         info.update(shared)
     return volumes
 
 
-def _find_in_all(stacks, params) -> dict:
-    """Axis and wobble in the sum of the stacks, in full-resolution pixels."""
+def _sum(stacks) -> np.ndarray:
     total = np.array(stacks[0], np.float32)
     for stack in stacks[1:]:
         total += np.asarray(stack)
+    return total
+
+
+def _found_once(stacks, params):
+    """Axis and wobble of all stacks together, as asked for in ``params``:
+    what was found, and the parameters with it."""
+    found = _find_in_all(stacks, params)
+    tilt = found.pop("tilt_full")
+    return found, {**params, "auto_center": False, "correct_wobble": False,
+                   "center_offset": found["axis_offset_px"], "axis_tilt": tilt,
+                   "wobble_shifts": found.get("wobble_shifts_px", params.get("wobble_shifts"))}
+
+
+def _measure_shifts(stacks, params) -> list:
+    """Every colour against the first."""
+    def steady(stack):
+        stack = np.array(stack, np.float32)
+        if params.get("wobble_shifts") is not None:
+            _shift_frames(stack, params["wobble_shifts"])
+        return stack
+    first = steady(stacks[0])
+    angles = params.get("angle_start", 0.0), params.get("angle_stop", 180.0)
+    return [ColourShift()] + [measure_colour_shift(first, steady(s), *angles)
+                              for s in stacks[1:]]
+
+
+def _find_in_all(stacks, params) -> dict:
+    """Axis and wobble in the sum of the stacks, in full-resolution pixels."""
+    total = _sum(stacks)
     _check_shape(total)
+    if params.get("wobble_shifts") is not None:
+        _shift_frames(total, params["wobble_shifts"])
     full = total.shape
     total, offset, tilt, scale = _smaller_frames(
         total, params.get("downsample", 1.0), params.get("center_offset", 0.0),

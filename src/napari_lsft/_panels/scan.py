@@ -295,6 +295,10 @@ class ScanCard(QGroupBox):
         about = self._acq_params["about"](
             shape[::-1] if self._acq_params["transpose"] else shape)
         lasers = [None if c is None else LINE_NAMES[c] for c in stacks]
+        if "LSFT live" in self.panel.viewer.layers:
+            # Taken at another angle than the frame of the stack that is shown:
+            # on top of each other they look like colours that do not fit.
+            self.panel.viewer.layers["LSFT live"].visible = False
         for laser, stack in zip(lasers, stacks.values()):
             self.panel.viewer.add_image(
                 stack, name=f"{RAW_STACK} {laser}" if laser else RAW_STACK,

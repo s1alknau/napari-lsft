@@ -251,6 +251,8 @@ class CameraCard(QGroupBox):
             self.stop_live()
             return
         self.btn_live.setText("Stop live")
+        if "LSFT live" in self.panel.viewer.layers:  # a scan hides it
+            self.panel.viewer.layers["LSFT live"].visible = True
         self._live = LiveWorker(self.panel.source)
         self._live.frame.connect(self._show_live)
         self._live.error.connect(self._live_failed)

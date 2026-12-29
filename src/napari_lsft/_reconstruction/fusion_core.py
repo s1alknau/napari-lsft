@@ -222,7 +222,7 @@ class _Slab:
     and what is refined on the way."""
 
     def __init__(self, model: _ImageModel, g, init, settings: FusionSettings,
-                 scatter, threshold):
+                 scatter, threshold, shifts=None):
         xp = model.xp
         self.model, self.settings, self.nx = model, settings, g.shape[0]
         self.scatter_strength, self.scatter_sigma = (float(v) for v in scatter)
@@ -230,7 +230,7 @@ class _Slab:
         self.floor = max(float(self.g.max()) * 1e-6, EPS)
         self.f = xp.clip(xp.asarray(init, dtype=xp.float32), 0, None)
         #: Per view: how far it is moved in the sheet and across it (px).
-        self.shifts = [(0.0, 0.0)] * model.n_angles
+        self.shifts = shifts or [(0.0, 0.0)] * model.n_angles
         self.background = xp.zeros_like(self.g) if settings.background else None
         self.light_left = (model.attenuation_factors(self.f, threshold)
                            if model.optics.attenuation > 0 else None)
@@ -385,6 +385,17 @@ def _refine_after(settings: FusionSettings, every=4) -> set:
     return {p for p in [1, 3, 5] + list(range(5 + every, n, every)) if p < n - 1}
 
 
+def _shifts_at(row, known):
+    """The views' known positions (``FusionSettings.view_shifts``) at a row."""
+    if known is None:
+        return None
+    rows, shifts = known
+    i = np.interp(row, rows, np.arange(len(rows)))
+    lo, part = int(i), i - int(i)
+    here = shifts[lo] if part == 0 else (1 - part) * shifts[lo] + part * shifts[lo + 1]
+    return [(float(dy), float(dz)) for dy, dz in here]
+
+
 def fuse_slabs(xp, g, angles, offset, sheet_sigma, init, settings: FusionSettings,
                reverse_rotation=False, scatter=(0.0, 0.0), progress_callback=None,
                x_range=None, slab=None, stats=None) -> np.ndarray:
@@ -394,7 +405,7 @@ def fuse_slabs(xp, g, angles, offset, sheet_sigma, init, settings: FusionSetting
     each side for the 3D smoothing, which are dropped afterwards. ``scatter``
     is (strength, sigma px) of the scattered light. With ``x_range`` only
     those slices are fused and returned. ``stats``, a dict, gets "residual",
-    the relative squared misfit.
+    the relative squared misfit, and "view_shifts", the views' positions.
     """
     n_x, _, n_y = g.shape
     N = init.shape[1]
@@ -411,10 +422,12 @@ def fuse_slabs(xp, g, angles, offset, sheet_sigma, init, settings: FusionSetting
     lo, hi = (0, n_x) if x_range is None else x_range
     starts = list(range(lo, hi, slab))
     misfit = total = 0.0
+    rows, shifts = [], []
     for i, x0 in enumerate(starts):
         x1 = min(hi, x0 + slab)
         a0, a1 = max(0, x0 - halo), min(n_x, x1 + halo)
-        part = _Slab(model, g[a0:a1], init[a0:a1], settings, scatter, threshold)
+        part = _Slab(model, g[a0:a1], init[a0:a1], settings, scatter, threshold,
+                     _shifts_at((x0 + x1 - 1) / 2.0, settings.view_shifts))
         for it in range(n_iter):
             part.run_pass()
             if it in refine_after:
@@ -426,9 +439,12 @@ def fuse_slabs(xp, g, angles, offset, sheet_sigma, init, settings: FusionSetting
             m, t = part.residual(inner)
             misfit += m
             total += t
+            rows.append((x0 + x1 - 1) / 2.0)
+            shifts.append(part.shifts)
         out[x0:x1] = xp.asnumpy(part.f[inner])
         del part
         xp.release_memory()
     if stats is not None:
         stats["residual"] = misfit / max(total, 1e-30)
+        stats["view_shifts"] = np.array(rows), np.array(shifts)
     return out[lo:hi]

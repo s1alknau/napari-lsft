@@ -35,7 +35,10 @@ the panel and reaches the others through it, e.g. `panel.camera.stop_live()`.
 
 In the reconstruction panel each card turns its controls into settings
 (`axis.params()`, `method.fusion()`, `output.params()`), and the panel hands
-them to `reconstruct_colours`, which calls `reconstruct_volume` for each colour.
+them to `reconstruct_colours`. For several colours it first finds what they share:
+axis and wobble (`volume.py`), the shift of each colour on the camera
+(`colours.py`) and, for the fusion, the position of every view, in one more run
+on the sum of all colours. Then it calls `reconstruct_volume` for each.
 
 ## How to add ...
 

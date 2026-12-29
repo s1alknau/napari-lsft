@@ -1,7 +1,9 @@
 """The multi-view fusion's settings, in one place with their meaning."""
 
 from dataclasses import dataclass, field, replace
-from typing import Union
+from typing import Optional, Union
+
+import numpy as np
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,9 @@ class FusionSettings:
     #: Refine every view's position, in the sheet and across it, against the
     #: estimate during the fusion.
     register_views: bool = False
+    #: Those positions, already known from all colours of the scan together:
+    #: (rows of the slabs' centres, px shifts (slabs, views, 2)), full size.
+    view_shifts: Optional[tuple] = field(default=None, compare=False, repr=False)
     #: The result is the same on both, the GPU is faster on large images.
     #: "gpu" (CUDA, through CuPy), "cpu", or "auto": GPU if there is one.
     device: str = "auto"
@@ -87,7 +92,11 @@ class FusionSettings:
 
     def scaled(self, scale: float) -> "FusionSettings":
         """For frames made ``scale`` times smaller (see ``Optics.scaled``)."""
+        known = self.view_shifts
+        if known is not None:
+            known = np.asarray(known[0]) * scale, np.asarray(known[1]) * scale
         return replace(self, sheet_fwhm_px=float(self.sheet_fwhm_px) * scale,
+                       view_shifts=known,
                        optics=self.optics.scaled(scale))
 
     def __post_init__(self):

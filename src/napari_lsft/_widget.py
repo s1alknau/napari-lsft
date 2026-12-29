@@ -20,6 +20,7 @@ from qtpy.QtWidgets import QWidget
 from ._panels.progress import ProgressDisplay
 from ._panels.recon_axis import AxisSettings
 from ._panels.recon_capillary import CapillaryCard
+from ._panels.recon_colours import ColourCard
 from ._panels.recon_contrast import ContrastCard
 from ._panels.recon_data import DataCard, add_volume
 from ._panels.recon_method import MethodCard
@@ -60,8 +61,9 @@ class ReconstructionWorker(QThread):
         self.progress.emit(int(current), int(total), str(stage))
 
 
-def _summary(info: dict, pixel_um: float) -> str:
+def _summary(infos: list, lasers: list, pixel_um: float) -> str:
     """What was found and done, for the message at the end."""
+    info = infos[0]
     parts = []
     if "axis_offset_px" in info:
         warning = f" - {info['axis_warning']}" if info.get("axis_warning") else ""
@@ -73,6 +75,8 @@ def _summary(info: dict, pixel_um: float) -> str:
     if isinstance(info.get("attenuation"), dict):
         parts.append(f"attenuation estimated "
                      f"{info['attenuation']['mu'] * 100 / pixel_um:.2f}/100 µm")
+    parts += [f"{laser} against {lasers[0]}: {i['colour_shift']}"
+              for laser, i in zip(lasers[1:], infos[1:]) if i.get("colour_shift")]
     parts += [info[key] for key in ("wobble", "normalize") if info.get(key)]
     return "; ".join(parts)
 
@@ -94,6 +98,7 @@ class LSFTReconstructionWidget(QWidget):
         self.data = DataCard(napari_viewer)
         self.method = MethodCard()
         self.axis = AxisSettings(self.data)
+        self.colours = ColourCard(self.data)
         self.output = OutputSettings()
         self.contrast = ContrastCard(napari_viewer)
         self.capillary = CapillaryCard(napari_viewer)
@@ -114,7 +119,7 @@ class LSFTReconstructionWidget(QWidget):
         content, layout, footer = build_panel(self)
         layout.addWidget(label("LSFT Reconstruction", "title"))
         layout.addWidget(label("3D volume from a rotational light-sheet scan", "hint"))
-        for card in (self.data, self.method,
+        for card in (self.data, self.method, self.colours,
                      Collapsible("Rotation axis and corrections", self.axis),
                      self.method.details_card,
                      Collapsible("Output and filters", self.output), self.contrast,
@@ -171,6 +176,7 @@ class LSFTReconstructionWidget(QWidget):
         params = dict(angle_start=angle_start, angle_stop=angle_stop,
                       **self.axis.params(), **self.output.params(),
                       fusion=fusion, infos=self._infos,
+                      colour_shifts=self.colours.shifts(),
                       # A GPU crash must not block the GPU for all of napari.
                       own_process=fusion is not None and fusion.device != "cpu")
 
@@ -190,10 +196,12 @@ class LSFTReconstructionWidget(QWidget):
         for volume, laser in zip(volumes, self._lasers):
             add_volume(self.viewer, volume, self._voxel_um, laser if several else None)
         colours = f" in {len(volumes)} colours" if several else ""
+        if several:
+            self.colours.show_found(self._lasers, self._infos)
         show_info(
             f"Reconstruction complete{colours}: {volume.shape} "
             f"(X={volume.shape[0]}, Y={volume.shape[1]}, Z={volume.shape[2]}); "
-            f"{_summary(self._infos[0], self._pixel_um)}; took {took}")
+            f"{_summary(self._infos, self._lasers, self._pixel_um)}; took {took}")
 
     def _on_error(self, msg):
         self.progress.stop()

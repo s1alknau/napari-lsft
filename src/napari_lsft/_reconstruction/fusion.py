@@ -88,9 +88,13 @@ def fuse_volume(
                 sheet_from_high=found["sheet_from_high"], camera_flip=found["camera_flip"]))
         if progress_callback:
             progress_callback(0, 1)
-        return fuse_slabs(xp, g, angles, offset, sheet_sigma, init, chosen,
-                          reverse_rotation, scatter=scatter,
-                          progress_callback=progress_callback)
+        stats = {} if chosen.register_views else None
+        result = fuse_slabs(xp, g, angles, offset, sheet_sigma, init, chosen,
+                            reverse_rotation, scatter=scatter,
+                            progress_callback=progress_callback, stats=stats)
+        if stats:
+            report["view_shifts"] = tuple(v / scale for v in stats["view_shifts"])
+        return result
 
     result = _try_gpu(calculate, settings, report) if settings.device != "cpu" else None
     if result is None:
