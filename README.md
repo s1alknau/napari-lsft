@@ -77,7 +77,8 @@ Open **Plugins → LSFT Reconstruction**.
 1. Load a TIFF, HDF5 or Zarr stack, or choose a layer. A new scan is chosen by itself.
 2. Enter the angles of the scan.
 3. Keep **Auto-detect axis position and tilt** on.
-4. Press **Reconstruct**, then save as TIFF, HDF5 or Zarr.
+4. Press **Reconstruct**.
+5. Change to the tab **View and export** to look at the volume and save it.
 
 The stack must have the axes `(angles, X along the capillary, Y across it)`.
 
@@ -95,7 +96,11 @@ The stack must have the axes `(angles, X along the capillary, Y across it)`.
 
 A 360° scan is better than 180°: every plane is seen twice, so axis, tilt and wobble can be found reliably.
 
-### View, scale bar and video
+### View and export
+
+The tab **Calculate** makes a volume, the tab **View and export** is for finished
+ones. It works on the volume named at its top; for another one, select it in
+napari's layer list. **Save the volume** writes it as TIFF, HDF5 or Zarr.
 
 A new volume is shown with a contrast that fits it. To change it, type other
 values for black and white under **Contrast**; **Auto** brings the fitting ones

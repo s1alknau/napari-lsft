@@ -69,7 +69,7 @@ class OutputSettings(FormWidget):
         if shape[1] >= min(SMALLEST_SLICE, frame_shape[1]):
             return None
         return (f"The volume would have only {' x '.join(map(str, shape))} voxels. Set "
-                "Downsample to 1 and Output size to auto under 'Output and filters'.")
+                "Downsample to 1 and Output size to auto under 'Size and filters'.")
 
     def params(self) -> dict:
         """For ``reconstruct_volume``."""
