@@ -10,7 +10,9 @@ from napari_lsft._devices.simulate import SimulatedRig
 from napari_lsft._reconstruction import (
     ColourShift, FusionSettings, reconstruct_colours, reconstruct_volume, volume,
 )
-from napari_lsft._reconstruction.colours import measure_colour_shift, straighten_colour
+from napari_lsft._reconstruction.colours import (
+    measure_colour_shift, measure_colour_shifts, straighten_colour,
+)
 
 
 class Log:
@@ -133,7 +135,12 @@ def lens(stack, along, across, size=0.0):
                                       mode="nearest") for f in stack])
 
 
+NOISE = iter(range(1000, 2000))
+
+
 def turn(rig, channel, n=40):
+    # Noise of its own in every scan: the same in two would be a shared structure.
+    rig._rng = np.random.default_rng(next(NOISE))
     rig.laser_on(200, channel)
     return acquire_stack(rig, rig, n, 0, 360, laser_lines={channel: 200}, settle=0,
                          auto_galvo=False)
@@ -160,6 +167,45 @@ def test_a_shift_along_is_not_guessed():
     found = measure_colour_shift(turn(rig(0), 1, 40), lens(turn(rig(1), 1, 40), 0, 1.0), 0, 360)
     assert found.along is None and abs(found.across - 1.0) < 0.15
     assert "along not measurable" in str(found)
+
+
+@pytest.fixture(scope="module")
+def beads():
+    """Scans of the beads: 405 and 532 nm show different ones, 488 nm all."""
+    from types import SimpleNamespace
+
+    def scan(channel):
+        rig = SceneRig(seed=0)
+        rig.stage = SimpleNamespace(position=lambda: {"X": 0.0, "Y": -1400.0, "Z": 30.0})
+        return turn(rig, channel, 72)
+    return scan(4), scan(1), scan(2)
+
+
+@pytest.mark.parametrize("size", [0.0, 0.01])
+def test_a_colour_is_measured_over_a_third_one(beads, size):
+    violet, blue, green = beads
+    blue, green = lens(blue, 1.2, -0.7, size), lens(green, -1.6, 0.9)
+    assert measure_colour_shift(violet, green, 0, 360).along is None
+    for stacks, at in (((violet, blue, green), 2), ((violet, green, blue), 1)):
+        found = measure_colour_shifts(stacks, 0, 360)
+        other, middle = found[at], found[3 - at]
+        assert abs(other.along + 1.6) < 0.25 and abs(other.across - 0.9) < 0.2
+        assert abs(other.size) < 0.003 and other.via == 3 - at
+        assert abs(middle.along - 1.2) < 0.2 and middle.via is None
+    # Nothing in between: said, not guessed.
+    alone = measure_colour_shifts((violet, green), 0, 360)[1]
+    assert alone.along is None and alone.via is None
+
+
+def test_shifts_add_up():
+    """One lens error after the other is the same as both together."""
+    first, second = ColourShift(1.2, -0.7, 0.01), ColourShift(-0.4, 2.0, -0.02)
+    both = first.then(second, via=1)
+    at = np.array([30.0, -50.0])
+
+    def seen(shift, p):
+        return (1 + shift.size) * p + [shift.along, shift.across]
+    assert np.allclose(seen(both, at), seen(second, seen(first, at)))
 
 
 def test_colours_are_laid_on_each_other():

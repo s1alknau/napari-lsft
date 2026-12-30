@@ -63,8 +63,9 @@ one stack per colour, and one file each (`scan_488nm.h5`, `scan_532nm.h5`).
 - The objective may show one colour slightly shifted or larger. **Colour alignment**
   measures this in every scan and takes it out; the values can also be entered by
   hand. *Along* the capillary it needs structure that both colours show (outline,
-  autofluorescence, or a few multi-colour beads next to the sample). Without, that
-  value stays 0 and the panel says so.
+  autofluorescence, or a few multi-colour beads next to the sample). A colour that
+  shares nothing with the first is measured over a third one that shares structure
+  with both. Without that, the value stays 0 and the panel says so.
 - Compare colours only at the same angle: use the raw stacks, not the live image,
   which shows the angle the capillary stands at now.
 
