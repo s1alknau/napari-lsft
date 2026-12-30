@@ -5,14 +5,14 @@ from typing import Optional
 import numpy as np
 from napari.layers import Image
 from napari.utils.notifications import show_info
-from qtpy.QtCore import Signal
+from qtpy.QtCore import QSignalBlocker, Signal
 from qtpy.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
     QLabel,
 )
 
-from .._reconstruction import display_limits
-from .style import button, label
+from .._reconstruction import display_limits, frames_between
+from .style import button, label, status_text
 
 #: Layer names: what a scan delivers and what is calculated from it. napari
 #: appends a number to the second one of a name.
@@ -43,7 +43,7 @@ def add_volume(viewer, volume, voxel_um, laser=None):
 
 
 class DataCard(QGroupBox):
-    """The raw stack and the angles it was taken at."""
+    """The raw stack, the angles it was taken at and which of them to use."""
 
     stack_changed = Signal()  # another stack is chosen, or none
 
@@ -71,24 +71,114 @@ class DataCard(QGroupBox):
         form.addRow(self.lbl_data)
         form.addRow(self.chk_colours)
 
-        self.spin_angle_start = QDoubleSpinBox()
-        self.spin_angle_start.setRange(-360, 360)
-        self.spin_angle_start.setValue(0.0)
-        self.spin_angle_start.setSuffix("°")
+        form.addRow("Recorded:", self._angle_row(
+            "spin_angle_start", "spin_angle_stop",
+            "Angles that all frames of the stack cover together. Scans of this "
+            "plugin bring them along. For other files enter what was set in the "
+            "scan, with all turns: two turns are 0 to 720. A wrong range puts every "
+            "frame at a wrong angle."))
+        form.addRow("Use:", self._angle_row(
+            "spin_use_start", "spin_use_stop",
+            "Only frames from the first up to the second angle are used, the others "
+            "are left out. After several turns the angles count on: 0 to 360 is the "
+            "first turn, 360 to 720 the second."))
+        self.lbl_angles = label("", "hint")
+        form.addRow(self.lbl_angles)
+        self._typed = (0.0, 360.0)  # recorded, for stacks that do not say it
+        self._scan = None
+        for spin in (self.spin_angle_start, self.spin_angle_stop):
+            spin.valueChanged.connect(self._recorded_typed)
+        for spin in (self.spin_use_start, self.spin_use_stop):
+            spin.valueChanged.connect(self._show_angles)
+        self.stack_changed.connect(self._angles_of_the_stack)
+        self._angles_of_the_stack()
 
-        self.spin_angle_stop = QDoubleSpinBox()
-        self.spin_angle_stop.setRange(0, 720)
-        self.spin_angle_stop.setValue(360.0)
-        self.spin_angle_stop.setSuffix("°")
+    def _angle_row(self, first: str, last: str, tip: str) -> QHBoxLayout:
+        """Two fields, kept under these names."""
         row = QHBoxLayout()
-        row.addWidget(self.spin_angle_start, 1)
-        row.addWidget(QLabel("to"))
-        row.addWidget(self.spin_angle_stop, 1)
-        form.addRow("Angles:", row)
+        for name, value in ((first, 0.0), (last, 360.0)):
+            spin = QDoubleSpinBox()
+            spin.setRange(-3600, 3600)
+            spin.setValue(value)
+            spin.setSuffix("°")
+            spin.setKeyboardTracking(False)
+            spin.setToolTip(tip)
+            setattr(self, name, spin)
+            if name == last:
+                row.addWidget(QLabel("to"))
+            row.addWidget(spin, 1)
+        return row
+
+    @staticmethod
+    def _enter(spins, values):
+        for spin, value in zip(spins, values):
+            with QSignalBlocker(spin):  # not typed
+                spin.setValue(value)
+
+    def _angles_of_the_stack(self):
+        """Another stack: what it says about itself, and all of it."""
+        about = {} if self.layer is None else self.layer.metadata
+        same, self._scan = self._scan, about.get("scan")
+        if self._scan is not None and self._scan == same:
+            return  # another colour, at the same angles
+        self._known = None
+        if "angle_step" in about:
+            first = float(about.get("angle_start", 0.0))
+            self._known = first, first + about["angle_step"] * self.layer.data.shape[0]
+        self._enter((self.spin_angle_start, self.spin_angle_stop), self._known or self._typed)
+        self._use_all()
+
+    def _recorded_typed(self, *_):
+        if self._known is None:
+            self._typed = self.spin_angle_start.value(), self.spin_angle_stop.value()
+        self._use_all()
+
+    def _use_all(self):
+        self._enter((self.spin_use_start, self.spin_use_stop), self._recorded())
+        self._show_angles()
+
+    def _recorded(self) -> tuple:
+        """Unrounded if the fields show what the scan said."""
+        typed = self.spin_angle_start.value(), self.spin_angle_stop.value()
+        if self._known and all(abs(a - b) < 0.006 for a, b in zip(typed, self._known)):
+            return self._known
+        return typed
+
+    def _used(self) -> tuple:
+        """``(frames, first angle, last angle)`` to calculate with."""
+        n = 0 if self.layer is None else self.layer.data.shape[0]
+        return frames_between(n, *self._recorded(),
+                              self.spin_use_start.value(), self.spin_use_stop.value())
 
     def angles(self) -> tuple:
-        """First and last angle of the scan, in degrees."""
-        return self.spin_angle_start.value(), self.spin_angle_stop.value()
+        """Range that the frames in use cover, in degrees."""
+        return self._used()[1:]
+
+    @property
+    def frames(self) -> slice:
+        """The frames in use: of the chosen stack and the other colours of its scan."""
+        return self._used()[0]
+
+    def _show_angles(self, *_):
+        """How many frames that is, and what several turns mean."""
+        if self.layer is None:
+            self.lbl_angles.setText("")
+            return
+        n = self.layer.data.shape[0]
+        frames, first, last = self._used()
+        used, span = frames.stop - frames.start, abs(last - first)
+        text = f"Uses {'all ' if used == n else ''}{used}" + (f" of {n}" if used < n else "")
+        text += f" frames, {first:.6g} to {last:.6g}°."
+        if used < 2:
+            text = status_text("warn", "No frames in this range.")
+        elif span < 180 - max(1, span / used):
+            text = status_text("warn", text, "Less than half a turn: part of the volume stays empty.")
+        elif span > 361:
+            text += (f" That is {span / 360:.3g} turns: views of the same angle are averaged. "
+                     "If the sample moved in between, use one turn only.")
+        if self._known is None and used >= 2:
+            text += " The file does not say its angles: check <i>Recorded</i>."
+        self.lbl_angles.setText(text)
 
     @property
     def layer(self) -> Optional[Image]:
@@ -166,13 +256,17 @@ class DataCard(QGroupBox):
             self.stack_changed.emit()
 
     def stack(self) -> Optional[np.ndarray]:
-        """The chosen stack, or None after saying what is missing."""
+        """The frames in use, or None after saying what is missing."""
         name = self.combo_layer.currentText()
         if not name:
             show_info("No input layer selected.")
             return None
-        layer = self.viewer.layers[name]
-        data = np.asarray(layer.data, dtype=np.float32)
+        layer, frames = self.viewer.layers[name], self.frames
+        if frames.stop - frames.start < 2:
+            first, last = self._recorded()
+            show_info(f"No frames between these angles. The scan covers {first:g} to {last:g}°.")
+            return None
+        data = np.asarray(layer.data[frames], dtype=np.float32)
         if data.ndim < 3:
             show_info("Input must be a 3D stack (angles, X, Y).")
             return None

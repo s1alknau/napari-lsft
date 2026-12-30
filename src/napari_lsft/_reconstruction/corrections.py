@@ -5,7 +5,7 @@ from typing import Dict, Optional, Tuple
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 
-from .common import angles_rad, split_rows, subpixel_peak
+from .common import angles_rad, split_rows, subpixel_peak, whole_turns
 
 
 def _neighbour_shifts(f: np.ndarray, max_lag: int, closed: bool):
@@ -70,7 +70,7 @@ def estimate_wobble(
     from a sample off the axis, and mostly acts like one: the volume is moved
     sideways, not blurred.
 
-    Over a full turn the sum must come back to zero; what is left over is
+    Over full turns the sum must come back to zero; what is left over is
     drift of the estimate and is spread out linearly. Only the in-plane part
     can be corrected: movement across the sheet changes *which* plane is
     seen, and no shift brings that back. A scan of less than half a turn is
@@ -85,10 +85,11 @@ def estimate_wobble(
         max_shift = max(3, n_y // 10)
     max_shift = min(max_shift, n_y - 1)
     span = abs(angle_stop - angle_start)
-    if span < 179.0 or n_angles < 8:
+    # Whole frames may end just before half a turn.
+    if span < 180.0 - max(1.0, span / n_angles) or n_angles < 8:
         return {"shifts": np.zeros(n_angles), "applied": False, "rms": 0.0,
                 "info": "wobble not corrected: needs half a turn or more"}
-    closed = abs(span - 360.0) < 1.0
+    closed = whole_turns(angle_start, angle_stop) > 0
     theta = angles_rad(n_angles, angle_start, angle_stop)
     swing = np.stack([np.ones(n_angles), np.cos(theta), np.sin(theta)], axis=1)
 

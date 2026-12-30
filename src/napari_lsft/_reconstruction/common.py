@@ -11,6 +11,34 @@ def angles_rad(n_angles: int, angle_start: float, angle_stop: float) -> np.ndarr
                        n_angles, endpoint=False)
 
 
+def frames_between(n_angles: int, angle_start: float, angle_stop: float,
+                   first: float, last: float) -> Tuple[slice, float, float]:
+    """The frames of a scan taken from ``first`` up to, not including, ``last``.
+
+    The scan covers ``angle_start`` to ``angle_stop`` with ``n_angles`` frames.
+    Angles count on over several turns: 370 is not 10 but one turn later.
+    Returns the slice of the frames and the range they cover, like
+    ``angle_start`` and ``angle_stop`` for the whole scan.
+    """
+    step = (angle_stop - angle_start) / max(n_angles, 1)
+    if step == 0:
+        return slice(0, 0), angle_start, angle_start
+    if (last - first) * step < 0:  # the scan ran the other way
+        first, last = last, first
+    # An angle typed with two decimals still means the frame it was read from.
+    tolerance = min(0.006 / abs(step), 0.25)
+    lo, hi = (int(np.clip(np.ceil((angle - angle_start) / step - tolerance), 0, n_angles))
+              for angle in (first, last))
+    hi = max(lo, hi)
+    return slice(lo, hi), angle_start + lo * step, angle_start + hi * step
+
+
+def whole_turns(angle_start: float, angle_stop: float) -> int:
+    """Number of turns if the range is made of whole ones, else 0."""
+    turns = abs(angle_stop - angle_start) / 360.0
+    return round(turns) if abs(turns - round(turns)) < 1 / 360 else 0
+
+
 def subpixel_peak(c: np.ndarray) -> Tuple[float, float]:
     """Index and height of the maximum of ``c``, refined by a parabola."""
     k = int(np.argmax(c))
@@ -35,7 +63,8 @@ def opposite_pairs(angles: np.ndarray):
 
     A full turn gives about n/2 pairs. A half turn (0 to 180, end excluded)
     gives one: the first frame and the last, 180 deg minus one step apart --
-    close enough to read the axis from.
+    close enough to read the axis from. Over several turns a frame is paired
+    with those half a turn before and after it.
     """
     n = len(angles)
     if n < 2:
@@ -44,8 +73,10 @@ def opposite_pairs(angles: np.ndarray):
     tol = max(1.5 * step, np.radians(0.5))
     pairs = []
     for i in range(n):
-        d = np.abs(((angles - angles[i] - np.pi) + np.pi) % (2 * np.pi) - np.pi)
-        j = int(np.argmin(d))
-        if j > i and d[j] <= tol:
+        ahead = np.abs(np.abs(angles[i:] - angles[i]) - np.pi)
+        j = i + int(np.argmin(ahead))
+        # Near the end only a worse one than before it may be left.
+        behind = np.abs(np.abs(angles[:i] - angles[i]) - np.pi).min(initial=np.inf)
+        if j > i and ahead[j - i] <= tol and ahead[j - i] <= behind + 0.5 * step:
             pairs.append((i, j))
     return pairs

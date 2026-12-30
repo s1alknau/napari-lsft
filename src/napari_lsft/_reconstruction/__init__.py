@@ -41,6 +41,7 @@ from .axis import estimate_rotation_axis
 from .backends import gpu_name
 from .capillary import Capillary, cuts_the_sample, find_capillary, remove_capillary
 from .colours import ColourShift
+from .common import frames_between
 from .corrections import estimate_wobble, normalize_intensity
 from .direct import reconstruct_slice
 from .settings import FusionSettings, Optics
@@ -48,7 +49,8 @@ from .volume import display_limits, reconstruct_colours, reconstruct_volume
 
 __all__ = [
     "Capillary", "ColourShift", "FusionSettings", "Optics", "cuts_the_sample", "display_limits",
-    "estimate_rotation_axis", "estimate_wobble", "find_capillary", "gpu_name",
+    "estimate_rotation_axis", "estimate_wobble", "find_capillary",
+    "frames_between", "gpu_name",
     "normalize_intensity", "reconstruct_colours", "reconstruct_slice",
     "reconstruct_volume", "remove_capillary",
 ]

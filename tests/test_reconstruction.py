@@ -51,6 +51,47 @@ def test_axis_offset_tilt_and_wobble():
     assert match(fixed) > match(plain) + 0.005 and "wobble rms" in info["wobble"]
 
 
+def test_only_the_frames_of_the_range():
+    from napari_lsft._reconstruction import frames_between
+    turns = 720, 0, 720  # one frame per degree, two turns
+    assert frames_between(*turns, 0, 180) == (slice(0, 180), 0, 180)
+    assert frames_between(*turns, 360, 540) == (slice(360, 540), 360, 540)  # not 0 to 180
+    assert frames_between(*turns, 0, 720) == (slice(0, 720), 0, 720)
+    assert frames_between(*turns, -90, 90) == (slice(0, 90), 0, 90)
+    assert frames_between(*turns, 180, 0) == (slice(0, 180), 0, 180)
+    frames, *_ = frames_between(*turns, 800, 900)
+    assert frames.start == frames.stop
+    frames, first, last = frames_between(270, 0, 360, 33.33, 200)  # 1.333 deg apart
+    assert frames == slice(25, 150) and abs(first - 100 / 3) < 1e-9 and last == 200
+    assert frames_between(360, 360, 0, 180, 360) == (slice(0, 180), 360, 180)  # backwards
+
+
+@pytest.fixture(scope="module")
+def two_turns():
+    return scan(180, 720)
+
+
+@pytest.mark.parametrize("first, last", [
+    (0, 720), (360, 720), (100, 460), (0, 180), (400, 580), (0, 300), (30, 570)])
+def test_any_part_of_several_turns(two_turns, first, last):
+    from napari_lsft._reconstruction import frames_between
+    frames, *angles = frames_between(180, 0, 720, first, last)
+    info = {}
+    volume = reconstruct_volume(two_turns[frames], *angles, correct_wobble=True, info=info)
+    assert match(volume) > 0.99
+    assert abs(info["axis_offset_px"] + 0.5) < 0.05
+
+
+def test_a_second_turn_takes_noise_away():
+    truth = scan(60, 720)
+    noisy = truth + np.random.default_rng(0).normal(0, 0.1 * truth.max(), truth.shape)
+    noisy = noisy.astype(np.float32)
+    known = dict(auto_center=False, center_offset=-0.5)
+    one = reconstruct_volume(noisy[:30], 0, 360, **known)
+    both = reconstruct_volume(noisy, 0, 720, **known)
+    assert match(both) > match(one) + 0.01
+
+
 def test_normalize():
     data = scan()
     gain = 1 + 0.4 * np.sin(np.arange(90) / 7.0)

@@ -254,6 +254,68 @@ def test_reconstruction_panel(recon, viewer, messages, until, tmp_path, monkeypa
         assert np.allclose(f["reconstruction"], vol)
 
 
+def test_only_the_chosen_angles_are_used(recon, viewer, messages, until):
+    from test_reconstruction import match, scan
+    data, seen = recon.data, recon.data.lbl_angles
+    stack = scan(120, 720)
+    viewer.add_image(stack, name="old file")
+    assert data.angles() == (0, 360) and "does not say" in seen.text()
+    data.spin_angle_stop.setValue(720)
+    assert data.angles() == (0, 720) and "2 turns" in seen.text()
+
+    # A scan of this plugin says it itself.
+    about = {"angle_start": 0.0, "angle_step": 6.0}
+    viewer.add_image(stack, name="LSFT raw stack", metadata=about)
+    assert data.angles() == (0, 720) and "does not say" not in seen.text()
+    data.spin_use_stop.setValue(180)
+    assert data.angles() == (0, 180) and data.frames == slice(0, 30)
+    assert "Uses 30 of 120 frames" in seen.text()
+    assert np.array_equal(data.stack(), stack[:30])
+    recon.start()
+    until(lambda: recon.btn_reconstruct.isEnabled())
+    assert match(viewer.layers["LSFT Reconstruction"].data) > 0.99
+    data.spin_use_stop.setValue(90)
+    assert "Less than half a turn" in seen.text()
+    data.spin_use_start.setValue(800)
+    data.spin_use_stop.setValue(900)
+    assert "No frames" in seen.text()
+    recon.start()
+    assert "0 to 720" in messages[-1] and not recon._worker.isRunning()
+
+    # Another colour of a scan keeps the choice, another scan does not.
+    for name, when in (("a", "today"), ("b", "today"), ("c", "tomorrow")):
+        viewer.add_image(stack, name=name, metadata={**about, "scan": when, "laser": name})
+    data.combo_layer.setCurrentText("a")
+    data.spin_use_stop.setValue(360)
+    data.combo_layer.setCurrentText("b")
+    assert data.angles() == (0, 360)
+    data.combo_layer.setCurrentText("c")
+    assert data.angles() == (0, 720)
+    data.combo_layer.setCurrentText("old file")  # as typed for it
+    assert data.angles() == (0, 720) and "does not say" in seen.text()
+
+
+def test_a_scan_stores_its_angles(control, viewer, messages, until, tmp_path):
+    from napari_lsft._reader import read_hdf5, read_zarr
+    pick(control.camera.combo_source, "simulated")
+    pick(control.camera.combo_scene, False)
+    control.camera.connect_camera()
+    control.lasers.rows[1][2].setChecked(True)
+    scan = control.scan
+    scan.spin_nangles.setValue(12)
+    scan.spin_astart.setValue(-90)
+    scan.spin_astop.setValue(630)
+    scan.spin_settle.setValue(0)
+    scan.chk_reconstruct.setChecked(False)
+    for name, read in ((None, None), ("s.h5", read_hdf5), ("s.zarr", read_zarr)):
+        scan.edit_out.setText(str(tmp_path / name) if name else "")
+        scan.start()
+        until(lambda: scan.btn_acquire.isEnabled())
+        about = (read(str(tmp_path / name))[0][1]["metadata"] if name else
+                 viewer.layers["LSFT raw stack"].metadata)
+        assert (about["angle_start"], about["angle_step"]) == (-90, 60)
+
+
 def test_calculation_and_export_are_apart(recon, viewer, messages, until):
     from test_reconstruction import scan
     calculate, export = (recon.tabs.widget(i) for i in (0, 1))

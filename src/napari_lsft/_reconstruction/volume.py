@@ -50,9 +50,11 @@ def reconstruct_volume(
     data : np.ndarray
         Input data of shape (n_angles, n_x, n_y_lab).
     angle_start, angle_stop : float
-        Scan range in degrees, stop excluded. A full turn (360) is better
+        Range that ``data`` covers in degrees, stop excluded; it does not pick
+        frames, see :func:`frames_between`. A full turn (360) is better
         than a half: every point is seen twice, the axis can be found from
         many opposite pairs, and the wobble estimate has more to work with.
+        Several turns are averaged.
     center_offset : float
         Manual axis offset in pixels (used when ``auto_center`` is off).
     auto_center : bool
