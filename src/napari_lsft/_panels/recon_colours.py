@@ -26,7 +26,8 @@ class ColourCard(Collapsible):
         self.chk_auto.setToolTip(
             "The objective can show one colour shifted or larger than another. "
             "Across the capillary this is measured at the rotation axis, along it "
-            "at structure that both colours show. What was found stands below "
+            "at structure that both colours show, or that each shares with a third "
+            "colour. What was found stands below "
             "after the reconstruction. Off: the values below are used.")
         self.table = QGridLayout()
         self.lbl_note = label("", "hint")
@@ -83,11 +84,13 @@ class ColourCard(Collapsible):
         """What the reconstruction found, unless it was entered by hand."""
         if not self.chk_auto.isChecked():
             return
-        missing = []
+        missing, over = [], []
         for laser, info in zip(lasers[1:], infos[1:]):
             shift = info.get("colour_shift")
             if shift is None or str(laser) not in self.rows:
                 continue
+            if shift.via is not None:
+                over.append(f" {laser} over {lasers[shift.via]}.")
             for spin, (name, *_, factor) in zip(self.rows[str(laser)], COLUMNS):
                 value = getattr(shift, name)
                 spin.setValue((value or 0.0) * factor)
@@ -96,6 +99,8 @@ class ColourCard(Collapsible):
         if missing:
             self.lbl_note.setText(
                 f"Against {lasers[0]}. Not measurable, left at 0: {', '.join(missing)}. The "
-                "colours show too little of the same there. Untick to enter a value.")
+                "colours show too little of the same there. Untick to enter a value."
+                + "".join(over))
         else:
-            self.lbl_note.setText(f"Measured against {lasers[0]}, in pixels of the raw images.")
+            self.lbl_note.setText(f"Measured against {lasers[0]}, in pixels of the raw images."
+                                  + "".join(over))

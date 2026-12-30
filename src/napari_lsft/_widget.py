@@ -76,6 +76,8 @@ def _summary(infos: list, lasers: list, pixel_um: float) -> str:
         parts.append(f"attenuation estimated "
                      f"{info['attenuation']['mu'] * 100 / pixel_um:.2f}/100 µm")
     parts += [f"{laser} against {lasers[0]}: {i['colour_shift']}"
+              + ("" if i["colour_shift"].via is None else
+                 f" (over {lasers[i['colour_shift'].via]})")
               for laser, i in zip(lasers[1:], infos[1:]) if i.get("colour_shift")]
     parts += [info[key] for key in ("wobble", "normalize") if info.get(key)]
     return "; ".join(parts)

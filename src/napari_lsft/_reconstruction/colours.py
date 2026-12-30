@@ -13,6 +13,9 @@ the sample turns, and this tells it from a sample that simply looks different:
   other swings from side to side in a turn and averages out across, and it is
   not equally far away everywhere. So the result only counts if several places
   agree on it, and with the axis.
+
+Two colours with nothing in common can still be laid on each other if a third
+one shares structure with both: :func:`measure_colour_shifts` goes over that.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -40,6 +43,15 @@ class ColourShift:
     along: Optional[float] = 0.0
     across: Optional[float] = 0.0
     size: float = 0.0
+    #: Measured over this colour (its number in the scan), not directly.
+    via: Optional[int] = None
+
+    def then(self, other: "ColourShift", via: int) -> "ColourShift":
+        """This shift and, from there on, ``other``: the first colour against a
+        third one, both known against the colour ``via`` in between."""
+        grow = 1.0 + other.size
+        return ColourShift(grow * self.along + other.along, grow * self.across + other.across,
+                           (1.0 + self.size) * grow - 1.0, via)
 
     @property
     def nothing(self) -> bool:
@@ -52,6 +64,29 @@ class ColourShift:
             return "not measurable" if v is None else f"{v:+.2f} px"
         return (f"across {px(self.across)}, along {px(self.along)}"
                 + (f", size {100 * self.size:+.2f} %" if self.size else ""))
+
+
+def measure_colour_shifts(stacks, angle_start, angle_stop, prepare=np.asarray) -> list:
+    """Every colour of a scan against the first: directly, or else over another
+    colour that is known already. ``prepare``: applied to a stack before use."""
+    stacks = list(stacks)
+    angles = angle_start, angle_stop
+    first = prepare(stacks[0])
+    shifts = [ColourShift()] + [measure_colour_shift(first, prepare(s), *angles)
+                                for s in stacks[1:]]
+    del first
+    missing = [k for k, shift in enumerate(shifts) if shift.along is None]
+    between = [j for j in range(1, len(stacks)) if j not in missing]
+    while missing and between:
+        j = between.pop(0)
+        middle = prepare(stacks[j])
+        for k in list(missing):
+            rest = measure_colour_shift(middle, prepare(stacks[k]), *angles)
+            if rest.along is not None:
+                shifts[k] = shifts[j].then(rest, via=j)
+                missing.remove(k)
+                between.append(k)  # may lead on to a further one
+    return shifts
 
 
 def measure_colour_shift(first, other, angle_start, angle_stop) -> ColourShift:
@@ -67,6 +102,17 @@ def measure_colour_shift(first, other, angle_start, angle_stop) -> ColourShift:
     if found is None:
         return ColourShift(None, across)
     along, direct, size = found
+    if size:
+        # A larger image is moved by a different amount in every row of a place.
+        # Taken out, what is left is small and measured well.
+        rough = ColourShift(along, direct, size)
+        use = _spread(len(first))
+        rest = _compare_directly(np.asarray(first)[use],
+                                 straighten_colour(np.asarray(other)[use], rough),
+                                 angle_start, angle_stop)
+        if rest is not None:
+            fine = ColourShift(*rest).then(rough, via=0)
+            along, direct, size = fine.along, fine.across, fine.size
     # Size works from the image centre, the axis may lie beside it.
     at_axis = direct + size * axis_1
     if across is None:
@@ -115,7 +161,12 @@ def _axis_at_centre(stack, angle_start, angle_stop):
     return found["offset"], float(np.sqrt(np.mean(near ** 2) / (len(near) - 2)))
 
 
-def _compare_directly(first, other, angle_start, angle_stop, n_places=8, n_angles=72):
+def _spread(n, n_angles=72):
+    """Frames evenly spread over the turn, so that what swings averages out."""
+    return np.unique(np.linspace(0, n, min(n, n_angles), endpoint=False).astype(int))
+
+
+def _compare_directly(first, other, angle_start, angle_stop, n_places=8):
     """``(along, across, size)`` from what both colours show, or None.
 
     Cross-correlation of the two images at the same angle, summed over the
@@ -125,8 +176,7 @@ def _compare_directly(first, other, angle_start, angle_stop, n_places=8, n_angle
     span = abs(angle_stop - angle_start)
     if n_x < 32 or span < 180 - max(1, span / n):
         return None  # nothing averages out
-    # Evenly spread over the turn, so that what swings averages out.
-    use = np.unique(np.linspace(0, n, min(n, n_angles), endpoint=False).astype(int))
+    use = _spread(n)
     if len(use) < 8:
         return None
     pad = REACH + 1
@@ -134,9 +184,12 @@ def _compare_directly(first, other, angle_start, angle_stop, n_places=8, n_angle
     places = [(lo + pad, hi + pad) for lo, hi in
               split_rows(n_x - 2 * pad, max(3, min(n_places, n_x // 16)))]
     halves = np.zeros((2, len(places), 2 * pad + 1, 2 * pad + 1))
-    power = np.zeros((2, len(places), 2))
+    power_a = np.zeros((2, len(places)))
+    power_b = np.zeros((2, len(places), 2 * pad + 1))
+    bright = np.zeros(n_x)  # per row: a place speaks for where its structure is
     for count, i in enumerate(use):
         a, b = (_structure(stack[i]) for stack in (first, other))
+        bright += (a ** 2).sum(axis=1)
         for p, (lo, hi) in enumerate(places):
             wa, wb = np.zeros((2, hi - lo + 2 * pad, n_y + 2 * pad), np.float32)
             wa[pad:-pad, pad:-pad] = a[lo:hi]
@@ -145,19 +198,28 @@ def _compare_directly(first, other, angle_start, angle_stop, n_places=8, n_angle
             cc = np.fft.irfft2(np.conj(np.fft.rfft2(wa)) * np.fft.rfft2(wb), wa.shape)
             lags = np.arange(-pad, pad + 1)
             halves[count % 2, p] += cc[np.ix_(lags, lags)]
-            power[count % 2, p] += (wa ** 2).sum(), (wb ** 2).sum()
+            power_a[count % 2, p] += (wa ** 2).sum()
+            # What the other image shows in this place, for every shift along.
+            sums = np.cumsum(np.concatenate([[0.0], (wb ** 2).sum(axis=1, dtype=float)]))
+            power_b[count % 2, p] += sums[hi - lo:] - sums[:2 * pad + 1]
+
+    # Without the brightness of the place itself: something bright just beside
+    # it would pull the maximum over.
+    def compared(cc, a, b):
+        return cc / np.maximum(np.sqrt(a * b), 1e-12)[:, None]
 
     rows, shifts, weights = [], [], []
     for p, (lo, hi) in enumerate(places):
-        alike = halves[:, p].sum(0) / max(np.sqrt(np.prod(power[:, p].sum(0))), 1e-12)
-        parts = [_peak(h) for h in halves[:, p]]
+        alike = compared(halves[:, p].sum(0), power_a[:, p].sum(), power_b[:, p].sum(0))
+        parts = [_peak(compared(*half)) for half in
+                 zip(halves[:, p], power_a[:, p], power_b[:, p])]
         at = _peak(alike)
         if at is None or None in parts or alike.max() < 0.05:
             continue
         # Every other angle must say the same.
         if np.abs(np.subtract(*parts)).max() > 2 * GOOD_ENOUGH:
             continue
-        rows.append((lo + hi - 1) / 2.0 - (n_x - 1) / 2.0)
+        rows.append(np.average(np.arange(lo, hi), weights=bright[lo:hi]) - (n_x - 1) / 2.0)
         shifts.append(at)
         weights.append(alike.max())
     if len(rows) < 3:

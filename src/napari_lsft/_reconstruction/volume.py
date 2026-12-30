@@ -10,7 +10,7 @@ from scipy.ndimage import shift as nd_shift
 
 from .axis import estimate_rotation_axis
 from .capillary import brightest_in_view
-from .colours import ColourShift, measure_colour_shift, straighten_colour
+from .colours import measure_colour_shifts, straighten_colour
 from .common import angles_rad
 from .corrections import estimate_wobble, normalize_intensity
 from .direct import reconstruct_slice
@@ -189,7 +189,7 @@ def reconstruct_colours(stacks, infos=None, progress_callback=None,
     capillary, so they are found once, in the sum of all stacks, and used for
     every colour. Before that the frames of the other colours are laid on
     those of the first, see :mod:`.colours`: ``colour_shifts`` is a
-    :class:`ColourShift` per stack, "auto" to measure them, or None.
+    :class:`.ColourShift` per stack, "auto" to measure them, or None.
 
     ``params`` as for :func:`reconstruct_volume`; ``infos``: a dictionary per
     stack, filled the same way, and with "colour_shift". For a single stack it
@@ -267,16 +267,14 @@ def _found_once(stacks, params):
 
 
 def _measure_shifts(stacks, params) -> list:
-    """Every colour against the first."""
+    """Every colour against the first, without the wobble."""
     def steady(stack):
         stack = np.array(stack, np.float32)
         if params.get("wobble_shifts") is not None:
             _shift_frames(stack, params["wobble_shifts"])
         return stack
-    first = steady(stacks[0])
-    angles = params.get("angle_start", 0.0), params.get("angle_stop", 180.0)
-    return [ColourShift()] + [measure_colour_shift(first, steady(s), *angles)
-                              for s in stacks[1:]]
+    return measure_colour_shifts(stacks, params.get("angle_start", 0.0),
+                                 params.get("angle_stop", 180.0), steady)
 
 
 def _find_in_all(stacks, params) -> dict:
