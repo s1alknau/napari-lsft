@@ -1,4 +1,4 @@
-"""Remove the capillary from the reconstructed volume."""
+"""Remove the capillary from the reconstructed volume: new ones by itself."""
 
 from dataclasses import dataclass
 from typing import Optional
@@ -9,7 +9,8 @@ from napari.utils.notifications import show_info
 from qtpy.QtCore import QSignalBlocker, QTimer
 from qtpy.QtWidgets import QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout
 
-from .._reconstruction import Capillary, cuts_the_sample, find_capillary, remove_capillary
+from .._reconstruction import (Capillary, cuts_the_sample, display_limits, find_capillary,
+                               remove_capillary)
 from .recon_save import volume_layer
 from .style import button, label, status_text
 
@@ -27,17 +28,72 @@ class _Radius:
         return self.found is None or self.value != round(self.found.radius, 1)
 
 
+#: Known in both panels, as the one for the scan makes volumes too.
+RADII = WeakKeyDictionary()     # volume layer: _Radius
+SOURCES = WeakKeyDictionary()   # layer without capillary: volume layer
+
+
+def _look(volume) -> _Radius:
+    found = find_capillary(volume)
+    return _Radius(found, found is not None and cuts_the_sample(volume, found),
+                   0.0 if found is None else round(found.radius, 1))
+
+
+def _show_without(viewer, source, volume, **shown):
+    """What is left of ``source``, in a layer of its own or the one from before."""
+    result = next((layer for layer in viewer.layers if SOURCES.get(layer) is source), None)
+    if result is not None:
+        result.data = volume
+    else:
+        result = viewer.add_image(volume, **{
+            "name": f"{source.name} without capillary", "scale": source.scale,
+            "translate": source.translate, "units": source.units,
+            "metadata": dict(source.metadata), "rendering": source.rendering,
+            "colormap": source.colormap, "blending": source.blending,
+            "gamma": source.gamma, "contrast_limits": source.contrast_limits, **shown})
+        result.contrast_limits_range = source.contrast_limits_range
+        SOURCES[result] = source
+    source.visible = False
+    result.visible = True
+
+
+def take_off_capillary(viewer, layers) -> str:
+    """Show new volumes, the colours of one scan, without the capillary. The
+    originals stay, hidden. Returns what was done, for the message.
+
+    All colours lie in the same capillary, but not every one shows its wall:
+    what one of them shows counts for all. Nothing is removed where that would
+    take bright parts along: it may be the edge of the sample.
+    """
+    volumes = [np.asarray(layer.data) for layer in layers]
+    radii = [_look(volume) for volume in volumes]
+    RADII.update(zip(layers, radii))
+    sure = [r.found for r in radii if r.found is not None and not r.unsure]
+    if not sure:
+        return "capillary not removed: " + (
+            "no wall found" if all(r.found is None for r in radii)
+            else "the edge found may be the sample's")
+    wall = max(sure, key=lambda c: c.radius)
+    for volume, radius in zip(volumes, radii):
+        if (radius.found is None or radius.unsure) and cuts_the_sample(volume, wall):
+            return "capillary not removed: bright parts lie outside it"
+    for layer, volume, radius in zip(layers, volumes, radii):
+        if radius.found is None or radius.unsure:
+            radius = RADII[layer] = _Radius(wall, False, round(wall.radius, 1))
+        rest = remove_capillary(volume, radius.found)
+        _show_without(viewer, layer, rest, contrast_limits=display_limits(rest))
+    return "capillary removed, the originals are hidden in the layer list"
+
+
 class CapillaryCard(QGroupBox):
-    """Radius and the button. The radius is found by itself for every volume
-    and can be typed over. The volume stays as it is; what is left without the
-    capillary becomes a layer of its own."""
+    """Radius and the button, to correct what was removed by itself. The radius
+    is found for every volume and can be typed over. The volume stays as it is;
+    what is left without the capillary becomes a layer of its own."""
 
     def __init__(self, viewer):
         super().__init__("Capillary")
         self.viewer = viewer
         self._layer = None                    # the volume the field is about
-        self._radii = WeakKeyDictionary()     # volume layer: _Radius
-        self._sources = WeakKeyDictionary()   # layer without capillary: volume layer
         form = QFormLayout(self)
         self.spin_radius = QDoubleSpinBox()
         self.spin_radius.setRange(0.0, 5000.0)
@@ -76,7 +132,7 @@ class CapillaryCard(QGroupBox):
     def _volume(self):
         """The layer to work on: never the result of an earlier removal."""
         layer = volume_layer(self.viewer)
-        source = self._sources.get(layer) if layer is not None else None
+        source = SOURCES.get(layer) if layer is not None else None
         if source is not None and source in self.viewer.layers:
             layer = source
         return layer if layer is not None and layer.data.ndim == 3 else None
@@ -87,19 +143,15 @@ class CapillaryCard(QGroupBox):
         if layer is self._layer:
             return
         self._layer = layer
-        if layer is not None and layer not in self._radii:
+        if layer is not None and layer not in RADII:
             self._search(layer)
         self._show_radius()
 
     def _search(self, layer):
-        volume = np.asarray(layer.data)
-        found = find_capillary(volume)
-        self._radii[layer] = _Radius(
-            found, found is not None and cuts_the_sample(volume, found),
-            0.0 if found is None else round(found.radius, 1))
+        RADII[layer] = _look(np.asarray(layer.data))
 
     def _show_radius(self):
-        radius = self._radii.get(self._layer) if self._layer is not None else None
+        radius = RADII.get(self._layer) if self._layer is not None else None
         with QSignalBlocker(self.spin_radius):  # not typed
             self.spin_radius.setValue(0.0 if radius is None else radius.value)
         self._show_state()
@@ -108,7 +160,7 @@ class CapillaryCard(QGroupBox):
         if self._layer is None:
             self.lbl_found.setText("The radius is found as soon as there is a volume.")
             return
-        name, radius = self._layer.name, self._radii[self._layer]
+        name, radius = self._layer.name, RADII[self._layer]
         if radius.found is None:
             text = (f"{name}: set by hand." if radius.value > 0 else
                     status_text("warn", f"{name}: no wall found, type the radius."))
@@ -123,7 +175,7 @@ class CapillaryCard(QGroupBox):
 
     def _typed(self, value):
         if self._layer is not None:
-            self._radii[self._layer].value = value
+            RADII[self._layer].value = value
             self._show_state()
 
     def find(self):
@@ -141,12 +193,12 @@ class CapillaryCard(QGroupBox):
         if source is None:
             show_info("No reconstruction found. Run reconstruction first.")
             return
-        volume, radius = np.asarray(source.data), self._radii[source]
+        volume, radius = np.asarray(source.data), RADII[source]
         if radius.value <= 0:
             show_info("No capillary found. Type its radius under Capillary.")
             return
         capillary = self._capillary(volume, radius)
-        self._show(source, remove_capillary(volume, capillary))
+        _show_without(self.viewer, source, remove_capillary(volume, capillary))
         if radius.unsure and not radius.typed:
             show_info("Bright parts were removed as well: the radius may be the edge of the "
                       "sample. The original volume is kept.")
@@ -163,19 +215,3 @@ class CapillaryCard(QGroupBox):
         if found is not None and (not radius.unsure or abs(found.radius - value) < 0.2 * value):
             return Capillary(value, found.centre, found.tilt)
         return Capillary(value, tuple((n - 1) / 2.0 for n in volume.shape[1:]))
-
-    def _show(self, source, volume):
-        result = next((layer for layer in self.viewer.layers
-                       if self._sources.get(layer) is source), None)
-        if result is not None:
-            result.data = volume
-        else:
-            result = self.viewer.add_image(
-                volume, name=f"{source.name} without capillary", scale=source.scale,
-                translate=source.translate, units=source.units, metadata=dict(source.metadata), rendering=source.rendering,
-                colormap=source.colormap, gamma=source.gamma,
-                contrast_limits=source.contrast_limits)
-            result.contrast_limits_range = source.contrast_limits_range
-            self._sources[result] = source
-        source.visible = False
-        result.visible = True

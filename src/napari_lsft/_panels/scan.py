@@ -18,6 +18,7 @@ from .._acquire import acquire_stack
 from .._devices.galvo import sheet_max_hz, whole_sweeps
 from .._reconstruction import reconstruct_colours
 from .lasers import LINE_NAMES
+from .recon_capillary import take_off_capillary
 from .recon_data import RAW_STACK, add_volume, in_colour
 from .recon_method import voxel_um
 from .style import button
@@ -344,10 +345,11 @@ class ScanCard(QGroupBox):
             show_info("The images have another size than when the pixel size was "
                       "measured (binning?): measure it again under Objective.")
 
-        # The volume has the image's width twice: a full-size image makes tens
-        # of gigabytes, which would take napari down with it.
+        # The volume has the image's width twice, and it is there with and
+        # without the capillary: a full-size image makes tens of gigabytes,
+        # which would take napari down with it.
         n = len(stacks)
-        need = 4.0 * n * first.shape[1] * first.shape[2] ** 2 + 8.0 * first.size
+        need = 8.0 * n * first.shape[1] * first.shape[2] ** 2 + 8.0 * first.size
         free = psutil.virtual_memory().available
         raw = f"raw {first.shape}" + (f" in {n} colours" if n > 1 else "")
         if self._reconstruct_after and need > 0.8 * free:
@@ -370,9 +372,10 @@ class ScanCard(QGroupBox):
                       f"{info.get('axis_tilt_px_per_row', 0):+.4f} px/row; "
                       f"{info.get('wobble', '')}"
                       + (f" - {info['axis_warning']}" if info.get("axis_warning") else ""))
-            for laser, volume in zip(lasers, volumes):
-                add_volume(self.panel.viewer, volume, voxel_um(about), laser)
-            show_info(f"Done: {raw} -> volume {volumes[0].shape}")
+            layers = [add_volume(self.panel.viewer, volume, voxel_um(about), laser)
+                      for laser, volume in zip(lasers, volumes)]
+            capillary = take_off_capillary(self.panel.viewer, layers)
+            show_info(f"Done: {raw} -> volume {volumes[0].shape}; {capillary}")
         else:
             show_info(f"Acquired {raw}")
 

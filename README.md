@@ -118,10 +118,15 @@ A new volume is shown with a contrast that fits it. To change it, type other
 values for black and white under **Contrast**; **Auto** brings the fitting ones
 back. Only the display changes, not the data.
 
-To see the sample without the capillary's wall, press **Remove capillary**
-before exporting. The plugin finds the inner edge of the wall in every volume
-and fills in its radius. Type another value to correct it; **Find** brings the
-found one back. The result is a new layer, the original stays.
+The capillary's wall and everything outside it are removed from every new volume
+by themselves, because noise out there shows in the 3D view. You see the
+layer *without capillary*; the original stays in the layer list, hidden. This
+needs memory for both.
+
+- To correct the radius, type another value under **Capillary** and press
+  **Remove capillary**. **Find** brings the found one back.
+- If the plugin finds no wall, or bright parts lie outside it (it may be the edge
+  of the sample), it removes nothing and says so. Type the radius then.
 
 For talks, under **Scale bar and video**:
 
@@ -139,7 +144,7 @@ show, let it move with the *Turntable* animation or a *Morph* transition.
 
 - The model has a surface only, no inside. **Surface at** sets the brightness it
   follows; **Show surface** shows it in napari first.
-- Press **Remove capillary** before, or the wall hides the sample.
+- Use the volume without capillary, or the wall hides the sample.
 
 ### Pixel size of an objective
 
