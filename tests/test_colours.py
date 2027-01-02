@@ -273,7 +273,10 @@ def test_scan_and_reconstruct_in_the_panels(viewer, messages, until, tmp_path):
         # At another angle than the stack's frame: not on top of it.
         assert not viewer.layers["LSFT live"].visible
         viewer.layers.remove("LSFT live")
-        names = [layer.name for layer in viewer.layers]
+
+        def with_capillary():
+            return [layer.name for layer in viewer.layers if "without" not in layer.name]
+        names = with_capillary()
         assert names == ["LSFT raw stack 532 nm", "LSFT raw stack 488 nm",
                          "LSFT Reconstruction 532 nm", "LSFT Reconstruction 488 nm"]
         volume = viewer.layers["LSFT Reconstruction 488 nm"]
@@ -284,7 +287,7 @@ def test_scan_and_reconstruct_in_the_panels(viewer, messages, until, tmp_path):
         assert "488 nm, 532 nm" in recon.data.chk_colours.text()
         recon.start()
         until(lambda: recon.btn_reconstruct.isEnabled())
-        assert "in 2 colours" in messages[-1] and len(viewer.layers) == 6
+        assert "in 2 colours" in messages[-1] and len(with_capillary()) == 6
         # What was measured can be seen, and changed by hand.
         along, across, size = recon.colours.rows["532 nm"]
         assert not recon.colours.isHidden() and not across.isEnabled()
@@ -299,7 +302,7 @@ def test_scan_and_reconstruct_in_the_panels(viewer, messages, until, tmp_path):
         assert recon.colours.isHidden()
         recon.start()
         until(lambda: recon.btn_reconstruct.isEnabled())
-        assert len(viewer.layers) == 7
+        assert len(with_capillary()) == 7
 
         # The files know that they belong together.
         viewer.layers.clear()

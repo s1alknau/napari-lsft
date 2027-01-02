@@ -239,8 +239,8 @@ def test_reconstruction_panel(recon, viewer, messages, until, tmp_path, monkeypa
     recon.start()
     until(lambda: recon.btn_reconstruct.isEnabled())
     assert "Reconstruction complete" in messages[-1]
-    vol = viewer.layers["LSFT Reconstruction"].data
-    assert vol.shape == (16, 48, 48)
+    assert viewer.layers["LSFT Reconstruction"].data.shape == (16, 48, 48)
+    vol = viewer.layers["LSFT Reconstruction without capillary"].data  # what is seen is saved
     import h5py
     import tifffile
     for fmt, name in (("TIFF", "v.tif"), ("HDF5", "v.h5"), ("Zarr", "v.zarr")):
@@ -376,6 +376,45 @@ def test_remove_the_capillary(recon, viewer, messages):
     card.spin_radius.setValue(30)  # again, from the original, into the same layer
     card.btn_remove.click()
     assert len(viewer.layers) == 2 and 0 < np.count_nonzero(result.data) < outside
+
+
+def test_new_volumes_come_without_the_capillary(recon, viewer, messages, until):
+    from test_capillary import RADIUS, tube
+    recon._lasers, recon._infos = ["488 nm", "532 nm"], [{}, {}]
+    recon._voxel_um = recon._pixel_um = 1.0
+    r = np.hypot(*(np.mgrid[:160, :160] - np.array([82, 75])[:, None, None]))
+    outside = r > RADIUS + 3
+
+    def finish(*volumes):
+        viewer.layers.clear()
+        recon.progress.start()
+        recon._on_finished(list(volumes))
+        return [la for la in viewer.layers if la.visible]
+    # The second colour does not show the wall: the first one tells where it is.
+    bright, dark = tube(), tube(wall=0, filling=0)
+    shown = finish(bright, dark)
+    assert [la.name for la in shown] == ["LSFT Reconstruction 488 nm without capillary",
+                                         "LSFT Reconstruction 532 nm without capillary"]
+    assert "capillary removed" in messages[-1] and len(viewer.layers) == 4
+    for layer, volume in zip(shown, (bright, dark)):
+        assert layer.data[:, outside].max() == 0
+        assert np.array_equal(layer.data[:, r < 40], volume[:, r < 40])
+        assert str(layer.blending) == "additive" and layer.metadata["voxel_um"] == 1.0
+    assert np.array_equal(viewer.layers["LSFT Reconstruction 532 nm"].data, dark)
+    # The card knows it, and corrects the same layer.
+    viewer.layers.selection.active = shown[1]
+    until(lambda: "532 nm" in recon.capillary.lbl_found.text())
+    assert RADIUS - 5 < recon.capillary.spin_radius.value() < RADIUS + 1
+    recon.capillary.spin_radius.setValue(30)
+    recon.capillary.btn_remove.click()
+    assert len(viewer.layers) == 4 and shown[1].data[:, r > 33].max() == 0
+    # Bright parts outside the wall in one colour, or no wall at all: hands off.
+    spill = dark.copy()
+    spill[:, (r > 60) & (r < 70)] = 0.9
+    recon._lasers = ["488 nm", "532 nm"]
+    assert len(finish(bright, spill)) == 2 == len(viewer.layers)
+    assert "not removed" in messages[-1]
+    assert len(finish(dark, dark)) == 2 == len(viewer.layers) and "not removed" in messages[-1]
 
 
 def test_the_radius_is_filled_in(recon, viewer, messages, until):

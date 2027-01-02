@@ -19,7 +19,7 @@ from qtpy.QtWidgets import QVBoxLayout, QWidget
 
 from ._panels.progress import ProgressDisplay
 from ._panels.recon_axis import AxisSettings
-from ._panels.recon_capillary import CapillaryCard
+from ._panels.recon_capillary import CapillaryCard, take_off_capillary
 from ._panels.recon_colours import ColourCard
 from ._panels.recon_contrast import ContrastCard
 from ._panels.recon_data import DataCard, add_volume
@@ -230,15 +230,17 @@ class LSFTReconstructionWidget(QWidget):
         took = self.progress.elapsed()
         self._stopped()
         several = len(volumes) > 1
-        for volume, laser in zip(volumes, self._lasers):
-            add_volume(self.viewer, volume, self._voxel_um, laser if several else None)
+        layers = [add_volume(self.viewer, volume, self._voxel_um, laser if several else None)
+                  for volume, laser in zip(volumes, self._lasers)]
+        capillary = take_off_capillary(self.viewer, layers)
         colours = f" in {len(volumes)} colours" if several else ""
         if several:
             self.colours.show_found(self._lasers, self._infos)
         show_info(
-            f"Reconstruction complete{colours}: {volume.shape} "
-            f"(X={volume.shape[0]}, Y={volume.shape[1]}, Z={volume.shape[2]}); "
-            f"{_summary(self._infos, self._lasers, self._pixel_um)}; took {took}")
+            f"Reconstruction complete{colours}: {volumes[0].shape} "
+            f"(X={volumes[0].shape[0]}, Y={volumes[0].shape[1]}, Z={volumes[0].shape[2]}); "
+            f"{_summary(self._infos, self._lasers, self._pixel_um)}; "
+            f"{capillary}; took {took}")
 
     def _stopped(self):
         self.progress.stop()
